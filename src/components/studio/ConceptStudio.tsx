@@ -16,6 +16,7 @@ import { TrialArena } from './TrialArena';
 import { ConnectionsPanel } from './ConnectionsPanel';
 import { soundEngine } from '../../audio/soundEngine';
 import { triggerBurst } from '../common/ParticleOverlay';
+import { EvidenceBadge } from '../common/EvidenceBadge';
 
 type StudioTab = 'approaches' | 'lab' | 'trial' | 'connections';
 
@@ -31,7 +32,7 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
   onSelectConcept,
 }) => {
   const [activeTab, setActiveTab] = useState<StudioTab>('approaches');
-  const { starsByConcept, completedQuests, completeQuest } = useGameStore();
+  const { starsByConcept, completedQuests, completeQuest, getConceptRecord } = useGameStore();
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -41,7 +42,8 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
   if (!concept) return null;
 
   const realm = REALMS[concept.realmId];
-  const stars = starsByConcept[concept.id] ?? 0;
+  const record = getConceptRecord(concept.id);
+  const stars = Math.max(starsByConcept[concept.id] ?? 0, record.practiceStars);
 
   const handleCompleteQuest = (questId: string) => {
     const q = concept.discoveryQuests.find((item) => item.id === questId);
@@ -95,8 +97,12 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <EvidenceBadge status={record.evidenceStatus} showUnattempted />
+          <div
+            className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-1.5"
+            title={`Practice Stars: ${stars} / 3`}
+          >
             {[1, 2, 3].map((n) => (
               <Star
                 key={n}
@@ -110,18 +116,20 @@ export const ConceptStudio: React.FC<ConceptStudioProps> = ({
       </div>
 
       {/* Studio Tabs */}
-      <div className="mb-5 flex flex-wrap gap-2">
+      <div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Concept Studio sections">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
             <button
               key={tab.id}
+              role="tab"
+              aria-selected={active}
               onClick={() => {
                 soundEngine.playClick();
                 setActiveTab(tab.id);
               }}
-              className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 font-display text-sm font-bold transition ${
+              className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 font-display text-sm font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                 active
                   ? 'border-amber-400/60 bg-amber-400/15 text-amber-100 shadow-lg shadow-amber-500/10'
                   : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'

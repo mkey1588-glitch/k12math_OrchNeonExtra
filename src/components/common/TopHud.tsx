@@ -1,5 +1,5 @@
 import React from 'react';
-import { Compass, Map, Orbit, Sparkles, Star, Unlock, Lock, Volume2, VolumeX } from 'lucide-react';
+import { Compass, Map, Orbit, ShieldCheck, Sparkles, Star, Unlock, Lock, Volume2, VolumeX } from 'lucide-react';
 import { getExplorerRank, useGameStore } from '../../state/gameStore';
 import { ALL_CONCEPTS } from '../../data/curriculumGraph';
 
@@ -18,7 +18,7 @@ export const TopHud: React.FC<TopHudProps> = ({
   onGoPortal,
   onGoAtlas,
 }) => {
-  const { xp, totalStars, explorerMode, toggleExplorerMode, muted, toggleMuted } = useGameStore();
+  const { xp, totalStars, independentCount, explorerMode, toggleExplorerMode, muted, toggleMuted } = useGameStore();
   const rank = getExplorerRank(xp);
   const maxStars = ALL_CONCEPTS.length * 3;
 
@@ -118,11 +118,23 @@ export const TopHud: React.FC<TopHudProps> = ({
             </div>
           </div>
 
-          {/* Mastery Stars */}
-          <div className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/75 px-3 py-1.5 text-xs font-semibold">
+          {/* Practice Stars & Independent Evidence Count */}
+          <div
+            className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/75 px-3 py-1.5 text-xs font-semibold"
+            title={`Practice Stars: ${totalStars} / ${maxStars}`}
+          >
             <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
             <span className="font-mono text-slate-100">{totalStars}</span>
             <span className="text-slate-500">/ {maxStars}</span>
+          </div>
+
+          <div
+            className="hidden items-center gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 sm:flex"
+            title={`Concepts with verified Independent Evidence: ${independentCount} / ${ALL_CONCEPTS.length}`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+            <span className="font-mono">{independentCount}</span>
+            <span className="text-emerald-300/70">Indep.</span>
           </div>
 
           <button

@@ -1,7 +1,22 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { CognitiveDepth, CognitiveStageId } from '../types/curriculum';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CognitiveDepth,
+  CognitiveStageId,
+  ConceptProgressRecord,
+  QuestionAttemptOutcome,
+  QuestionHistoryRecord,
+  TrialAttemptSummary,
+} from '../types/curriculum';
 import { CONCEPT_MAP } from '../data/curriculumGraph';
 import { soundEngine } from '../audio/soundEngine';
+import {
+  DEFAULT_PERSISTED_STATE,
+  PersistedState,
+  applySingleQuestionOutcome,
+  applyTrialCompletion,
+  createEmptyConceptRecord,
+  migratePersistedState,
+} from './assessmentModel';
 
 export interface ExplorerRank {
   title: string;
@@ -38,53 +53,17 @@ export function getExplorerRank(xp: number): {
   return { current, next, progress };
 }
 
-interface PersistedState {
-  xp: number;
-  starsByConcept: Record<string, number>;
-  completedQuests: Record<string, boolean>;
-  explorerMode: boolean;
-  muted: boolean;
-  cognitiveDepth: CognitiveDepth;
-}
-
 const STORAGE_KEY = 'axioma_save_v1';
 
-const DEFAULT_STATE: PersistedState = {
-  xp: 0,
-  starsByConcept: {},
-  completedQuests: {},
-  explorerMode: true,
-  muted: false,
-  cognitiveDepth: 'visual',
-};
-
 function loadInitialState(): PersistedState {
-  if (typeof window === 'undefined') return DEFAULT_STATE;
+  if (typeof window === 'undefined') return DEFAULT_PERSISTED_STATE;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_STATE;
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    return {
-      xp: typeof parsed.xp === 'number' ? parsed.xp : 0,
-      starsByConcept:
-        parsed.starsByConcept && typeof parsed.starsByConcept === 'object'
-          ? parsed.starsByConcept
-          : {},
-      completedQuests:
-        parsed.completedQuests && typeof parsed.completedQuests === 'object'
-          ? parsed.completedQuests
-          : {},
-      explorerMode: typeof parsed.explorerMode === 'boolean' ? parsed.explorerMode : true,
-      muted: typeof parsed.muted === 'boolean' ? parsed.muted : false,
-      cognitiveDepth:
-        parsed.cognitiveDepth === 'story' ||
-        parsed.cognitiveDepth === 'visual' ||
-        parsed.cognitiveDepth === 'formal'
-          ? parsed.cognitiveDepth
-          : 'visual',
-    };
+    if (!raw) return DEFAULT_PERSISTED_STATE;
+    const parsed = JSON.parse(raw);
+    return migratePersistedState(parsed);
   } catch {
-    return DEFAULT_STATE;
+    return DEFAULT_PERSISTED_STATE;
   }
 }
 
@@ -105,10 +84,21 @@ interface GameStoreContextValue extends PersistedState {
   toggleMuted: () => void;
   isNodeUnlocked: (id: string) => boolean;
   isPrereqReady: (id: string) => boolean;
+  getConceptRecord: (id: string) => ConceptProgressRecord;
+  getQuestionRecord: (id: string) => QuestionHistoryRecord | undefined;
   completeQuest: (questId: string, xpReward: number) => boolean;
-  recordTrialResult: (conceptId: string, stars: number, xpEarned: number) => void;
+  recordQuestionOutcome: (
+    conceptId: string,
+    outcome: QuestionAttemptOutcome
+  ) => { xpAwarded: number; newlyIndependent: boolean };
+  recordTrialCompletion: (
+    conceptId: string,
+    outcomes: QuestionAttemptOutcome[],
+    options?: { questionAlreadyRecorded?: boolean }
+  ) => TrialAttemptSummary;
   totalStars: number;
   masteredCount: number;
+  independentCount: number;
   resetProgress: () => void;
 }
 
@@ -116,6 +106,8 @@ const GameStoreContext = createContext<GameStoreContextValue | null>(null);
 
 export const GameStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<PersistedState>(loadInitialState);
+  const stateRef = useRef<PersistedState>(state);
+  stateRef.current = state;
   const [selectedStageFilter, setSelectedStageFilter] = useState<CognitiveStageId | 'all'>('all');
 
   useEffect(() => {
@@ -144,14 +136,30 @@ export const GameStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, []);
 
+  const getConceptRecord = useCallback(
+    (id: string) => state.conceptRecords[id] ?? createEmptyConceptRecord(id),
+    [state.conceptRecords]
+  );
+
+  const getQuestionRecord = useCallback(
+    (id: string) => state.questionRecords[id],
+    [state.questionRecords]
+  );
+
   const isPrereqReady = useCallback(
     (id: string) => {
       const node = CONCEPT_MAP[id];
       if (!node) return false;
       if (node.prerequisites.length === 0 || STAGE_ENTRY_CONCEPTS.has(id)) return true;
-      return node.prerequisites.every((pid) => (state.starsByConcept[pid] ?? 0) >= 1);
+      return node.prerequisites.every((pid) => {
+        const stars = Math.max(
+          state.starsByConcept[pid] ?? 0,
+          state.conceptRecords[pid]?.practiceStars ?? 0
+        );
+        return stars >= 1;
+      });
     },
-    [state.starsByConcept]
+    [state.starsByConcept, state.conceptRecords]
   );
 
   const isNodeUnlocked = useCallback(
@@ -163,38 +171,50 @@ export const GameStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const completeQuest = useCallback((questId: string, xpReward: number) => {
-    let newlyCompleted = false;
+    if (stateRef.current.completedQuests[questId]) return false;
     setState((prev) => {
       if (prev.completedQuests[questId]) return prev;
-      newlyCompleted = true;
       return {
         ...prev,
         xp: prev.xp + xpReward,
         completedQuests: { ...prev.completedQuests, [questId]: true },
       };
     });
-    return newlyCompleted;
+    return true;
   }, []);
 
-  const recordTrialResult = useCallback((conceptId: string, stars: number, xpEarned: number) => {
-    setState((prev) => {
-      const prevStars = prev.starsByConcept[conceptId] ?? 0;
-      const bestStars = Math.max(prevStars, stars);
-      const starBonus = bestStars > prevStars ? (bestStars - prevStars) * 60 : 0;
-      return {
-        ...prev,
-        xp: prev.xp + xpEarned + starBonus,
-        starsByConcept: {
-          ...prev.starsByConcept,
-          [conceptId]: bestStars,
-        },
-      };
-    });
-  }, []);
+  const recordQuestionOutcome = useCallback(
+    (conceptId: string, outcome: QuestionAttemptOutcome) => {
+      const preview = applySingleQuestionOutcome(stateRef.current, conceptId, outcome);
+      setState((prev) => applySingleQuestionOutcome(prev, conceptId, outcome).nextState);
+      return { xpAwarded: preview.xpAwarded, newlyIndependent: preview.newlyIndependent };
+    },
+    []
+  );
+
+  const recordTrialCompletion = useCallback(
+    (
+      conceptId: string,
+      outcomes: QuestionAttemptOutcome[],
+      options?: { questionAlreadyRecorded?: boolean }
+    ) => {
+      const now = Date.now();
+      const preview = applyTrialCompletion(
+        stateRef.current,
+        conceptId,
+        outcomes,
+        now,
+        options
+      );
+      setState((prev) => applyTrialCompletion(prev, conceptId, outcomes, now, options).nextState);
+      return preview.summary;
+    },
+    []
+  );
 
   const resetProgress = useCallback(() => {
     soundEngine.playClick();
-    setState(DEFAULT_STATE);
+    setState(DEFAULT_PERSISTED_STATE);
   }, []);
 
   const totalStars = useMemo(
@@ -207,6 +227,12 @@ export const GameStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [state.starsByConcept]
   );
 
+  const independentCount = useMemo(
+    () =>
+      Object.values(state.conceptRecords).filter((r) => r.evidenceStatus === 'independent').length,
+    [state.conceptRecords]
+  );
+
   const value: GameStoreContextValue = {
     ...state,
     selectedStageFilter,
@@ -216,10 +242,14 @@ export const GameStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     toggleMuted,
     isNodeUnlocked,
     isPrereqReady,
+    getConceptRecord,
+    getQuestionRecord,
     completeQuest,
-    recordTrialResult,
+    recordQuestionOutcome,
+    recordTrialCompletion,
     totalStars,
     masteredCount,
+    independentCount,
     resetProgress,
   };
 

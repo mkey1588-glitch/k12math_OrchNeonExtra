@@ -3,6 +3,7 @@ import { Star } from 'lucide-react';
 import { ALL_CONCEPTS, CONCEPT_MAP, getAncestors, getDescendants } from '../../data/curriculumGraph';
 import { REALMS, STRAND_META } from '../../data/realms';
 import { MathStrand, RealmId } from '../../types/curriculum';
+import { useGameStore } from '../../state/gameStore';
 import { soundEngine } from '../../audio/soundEngine';
 
 interface DependencyMap2DProps {
@@ -32,6 +33,7 @@ export const DependencyMap2D: React.FC<DependencyMap2DProps> = ({
   onOpenStudio,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const { conceptRecords } = useGameStore();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(0.76);
   const [pan, setPan] = useState({ x: 16, y: 20 });
@@ -287,7 +289,9 @@ export const DependencyMap2D: React.FC<DependencyMap2DProps> = ({
           {ALL_CONCEPTS.map((c) => {
             const pos = coords[c.id];
             const realm = REALMS[c.realmId];
-            const stars = starsByConcept[c.id] ?? 0;
+            const record = conceptRecords[c.id];
+            const stars = Math.max(starsByConcept[c.id] ?? 0, record?.practiceStars ?? 0);
+            const evStatus = record?.evidenceStatus ?? (stars > 0 ? 'legacy_practice' : 'none');
             const isSelected = c.id === selectedId;
             const isHovered = c.id === hoveredId;
             const isAnc = ancestors?.has(c.id) ?? false;
@@ -321,7 +325,10 @@ export const DependencyMap2D: React.FC<DependencyMap2DProps> = ({
                 data-node-id={c.id}
                 transform={`translate(${pos.x}, ${pos.y})`}
                 opacity={opacity}
-                className="cursor-pointer"
+                role="button"
+                tabIndex={0}
+                aria-label={`${c.title} (${c.gradeLabel})`}
+                className="cursor-pointer outline-none"
                 onMouseEnter={() => {
                   setHoveredId(c.id);
                   soundEngine.playHover();
@@ -330,6 +337,13 @@ export const DependencyMap2D: React.FC<DependencyMap2DProps> = ({
                 onClick={() => {
                   soundEngine.playClick();
                   onSelectConcept(c.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    soundEngine.playClick();
+                    onSelectConcept(c.id);
+                  }
                 }}
                 onDoubleClick={() => onOpenStudio(c.id)}
               >
@@ -371,19 +385,19 @@ export const DependencyMap2D: React.FC<DependencyMap2DProps> = ({
                   {c.shortTitle}
                 </text>
 
-                {/* Stars badge */}
+                {/* Practice Stars & Independent Evidence Badge */}
                 {stars > 0 && (
                   <g transform={`translate(${NODE_W - 22}, 10)`}>
                     <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
                     <text
-                      x={-8}
+                      x={-16}
                       y={11}
-                      fill="#FCD34D"
+                      fill={evStatus === 'independent' ? '#34D399' : '#FCD34D'}
                       fontSize="10"
                       fontWeight="700"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      {stars}★
+                      {evStatus === 'independent' ? `${stars}★✓` : `${stars}★`}
                     </text>
                   </g>
                 )}

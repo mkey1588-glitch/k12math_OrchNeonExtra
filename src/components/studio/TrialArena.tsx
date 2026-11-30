@@ -1,20 +1,29 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Award,
   CheckCircle2,
   Flame,
   HelpCircle,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Star,
   Trophy,
   XCircle,
 } from 'lucide-react';
-import { Challenge, ConceptNode } from '../../types/curriculum';
+import {
+  Challenge,
+  ConceptNode,
+  QuestionAttemptOutcome,
+  TrialAttemptSummary,
+} from '../../types/curriculum';
 import { CONCEPT_MAP, LEADS_TO_MAP } from '../../data/curriculumGraph';
 import { REALMS } from '../../data/realms';
 import { useGameStore } from '../../state/gameStore';
+import { evaluateQuestionOutcome } from '../../state/assessmentModel';
 import { MathTex, RichMathText } from '../common/MathTex';
+import { EvidenceBadge } from '../common/EvidenceBadge';
 import { soundEngine } from '../../audio/soundEngine';
 import { triggerBurst } from '../common/ParticleOverlay';
 
@@ -32,7 +41,6 @@ function deterministicShuffle(items: string[], seedStr: string): string[] {
     const j = seed % (i + 1);
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
-  // Ensure shuffled differs from original if possible
   if (arr.every((v, idx) => v === items[idx]) && arr.length > 1) {
     [arr[0], arr[1]] = [arr[1], arr[0]];
   }
@@ -150,7 +158,6 @@ const InteractiveTargetPreview: React.FC<{
     );
   }
 
-  // Generic live gauge for linear-slope, wave-amplitude, tangent-slope
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 text-center">
       <div className="font-mono text-xs text-slate-400">{challenge.sliderLabel}</div>
@@ -162,8 +169,16 @@ const InteractiveTargetPreview: React.FC<{
 };
 
 export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept }) => {
-  const { recordTrialResult } = useGameStore();
+  const {
+    questionRecords,
+    getConceptRecord,
+    recordQuestionOutcome,
+    recordTrialCompletion,
+  } = useGameStore();
+
   const challenges = concept.challenges;
+  const conceptRecord = getConceptRecord(concept.id);
+
   const [idx, setIdx] = useState(0);
   const [selectedOpt, setSelectedOpt] = useState<number | null>(null);
   const [numInput, setNumInput] = useState('');
@@ -173,15 +188,42 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [solvedCurrent, setSolvedCurrent] = useState(false);
   const [mistakesOnCurrent, setMistakesOnCurrent] = useState(0);
-  const [totalMistakes, setTotalMistakes] = useState(0);
   const [streak, setStreak] = useState(0);
+
+  // Granular attempt telemetry
+  const [alreadySeenCurrent, setAlreadySeenCurrent] = useState(false);
+  const [firstSubmissionVal, setFirstSubmissionVal] = useState<string | null>(null);
+  const [firstSubmissionCorrect, setFirstSubmissionCorrect] = useState<boolean>(false);
+  const [currentOutcome, setCurrentOutcome] = useState<QuestionAttemptOutcome | null>(null);
+  const [trialOutcomes, setTrialOutcomes] = useState<QuestionAttemptOutcome[]>([]);
+  const [trialSummary, setTrialSummary] = useState<TrialAttemptSummary | null>(null);
   const [finished, setFinished] = useState(false);
 
-  const current = challenges[idx];
+  // Fresh unhinted transfer check state
+  const [activeTransfer, setActiveTransfer] = useState<Challenge | null>(null);
+  const [transferResultBanner, setTransferResultBanner] = useState<{
+    status: 'independent' | 'practice';
+    xpAwarded: number;
+  } | null>(null);
+
+  const questionRecordsRef = useRef(questionRecords);
+  questionRecordsRef.current = questionRecords;
+
+  const activeChallenge: Challenge = activeTransfer ?? challenges[idx];
+  const isTransferMode = activeTransfer !== null;
   const realmColor = REALMS[concept.realmId].color;
 
-  // Reset per-challenge state whenever concept or idx changes
+  // Next unseen transfer challenge (if any)
+  const nextUnseenTransfer = useMemo(() => {
+    const pool = concept.transferChallenges ?? [];
+    return pool.find((ch) => (questionRecords[ch.id]?.seenCount ?? 0) === 0) ?? null;
+  }, [concept.transferChallenges, questionRecords]);
+
+  // Reset per-question UI state when active question changes
   useEffect(() => {
+    if (!activeChallenge) return;
+    const priorSeen = (questionRecordsRef.current[activeChallenge.id]?.seenCount ?? 0) > 0;
+    setAlreadySeenCurrent(priorSeen);
     setSelectedOpt(null);
     setNumInput('');
     setPickedSteps([]);
@@ -189,130 +231,289 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
     setFeedback(null);
     setSolvedCurrent(false);
     setMistakesOnCurrent(0);
-    if (current?.type === 'interactive-target') {
-      setSliderVal(current.initial);
+    setFirstSubmissionVal(null);
+    setFirstSubmissionCorrect(false);
+    setCurrentOutcome(null);
+    setTransferResultBanner(null);
+    if (activeChallenge.type === 'interactive-target') {
+      setSliderVal(activeChallenge.initial);
     }
-  }, [concept.id, idx, current]);
+  }, [concept.id, idx, activeTransfer?.id]);
 
-  // Reset entire trial if concept changes
+  // Reset entire trial when concept changes
   useEffect(() => {
     setIdx(0);
-    setTotalMistakes(0);
     setStreak(0);
+    setTrialOutcomes([]);
+    setTrialSummary(null);
     setFinished(false);
+    setActiveTransfer(null);
+    setTransferResultBanner(null);
   }, [concept.id]);
 
   const shuffledSteps = useMemo(() => {
-    if (current?.type !== 'step-builder') return [];
-    return deterministicShuffle(current.steps, `${concept.id}-${current.id}`);
-  }, [concept.id, current]);
+    if (activeChallenge?.type !== 'step-builder') return [];
+    return deterministicShuffle(activeChallenge.steps, `${concept.id}-${activeChallenge.id}`);
+  }, [concept.id, activeChallenge]);
 
-  const markCorrect = (msg: string) => {
-    const nextStreak = streak + 1;
-    setStreak(nextStreak);
-    setSolvedCurrent(true);
-    setFeedback({ ok: true, msg });
-    soundEngine.playCorrect(nextStreak);
-    triggerBurst(realmColor, 26);
+  const startFreshTransfer = (transfer: Challenge) => {
+    soundEngine.playClick();
+    setActiveTransfer(transfer);
   };
 
-  const markWrong = (msg: string) => {
-    setStreak(0);
-    setMistakesOnCurrent((m) => m + 1);
-    setTotalMistakes((m) => m + 1);
-    setFeedback({ ok: false, msg });
-    soundEngine.playWrong();
+  const recordAttemptSubmission = (submittedDisplay: string, isCorrect: boolean) => {
+    const isFirst = firstSubmissionVal === null;
+    const nextFirstVal = isFirst ? submittedDisplay : firstSubmissionVal;
+    const nextFirstCorrect = isFirst ? isCorrect : firstSubmissionCorrect;
+    const nextWrongCount = isCorrect ? mistakesOnCurrent : mistakesOnCurrent + 1;
+
+    if (isFirst) {
+      setFirstSubmissionVal(submittedDisplay);
+      setFirstSubmissionCorrect(isCorrect);
+    }
+
+    if (isCorrect) {
+      const nextStreak = streak + 1;
+      setStreak(nextStreak);
+      setSolvedCurrent(true);
+
+      const outcome = evaluateQuestionOutcome({
+        challengeId: activeChallenge.id,
+        alreadySeenBeforeAttempt: alreadySeenCurrent,
+        hintUsed: isTransferMode ? false : hintLevel > 0,
+        hintsUsedCount: isTransferMode ? 0 : hintLevel,
+        firstSubmissionCorrect: nextFirstCorrect,
+        firstSubmittedValue: nextFirstVal ?? submittedDisplay,
+        wrongSubmissions: nextWrongCount,
+        solved: true,
+        isTransfer: isTransferMode,
+      });
+
+      setCurrentOutcome(outcome);
+      const { xpAwarded, newlyIndependent } = recordQuestionOutcome(concept.id, outcome);
+
+      if (isTransferMode) {
+        setTransferResultBanner({
+          status: outcome.outcome,
+          xpAwarded,
+        });
+        if (newlyIndependent) {
+          soundEngine.playMasteryFanfare();
+          triggerBurst('#34D399', 48);
+        } else {
+          soundEngine.playCorrect(nextStreak);
+          triggerBurst(realmColor, 26);
+        }
+      } else {
+        setTrialOutcomes((prev) => [
+          ...prev.filter((o) => o.challengeId !== outcome.challengeId),
+          outcome,
+        ]);
+        soundEngine.playCorrect(nextStreak);
+        triggerBurst(realmColor, 26);
+      }
+    } else {
+      setStreak(0);
+      setMistakesOnCurrent(nextWrongCount);
+      soundEngine.playWrong();
+    }
   };
 
   const handleChoice = (optIdx: number) => {
-    if (solvedCurrent || current.type !== 'scenario-choice') return;
+    if (solvedCurrent || activeChallenge.type !== 'scenario-choice') return;
     setSelectedOpt(optIdx);
-    const opt = current.options[optIdx];
-    if (optIdx === current.correctIndex) {
-      markCorrect(opt.feedback);
-    } else {
-      markWrong(opt.feedback);
-    }
+    const opt = activeChallenge.options[optIdx];
+    const ok = optIdx === activeChallenge.correctIndex;
+    setFeedback({ ok, msg: opt.feedback });
+    recordAttemptSubmission(opt.label, ok);
   };
 
   const handleNumericSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (solvedCurrent || current.type !== 'numeric-input') return;
+    if (solvedCurrent || activeChallenge.type !== 'numeric-input') return;
     const cleaned = numInput.trim().replace(/,/g, '');
     const parsed = Number(cleaned);
-    const tol = current.tolerance ?? 0.01;
-    if (cleaned !== '' && Number.isFinite(parsed) && Math.abs(parsed - current.answer) <= tol) {
-      markCorrect(current.explanation);
-    } else {
-      markWrong('Not quite! Check your steps or reveal a Hint below.');
-    }
+    const tol = activeChallenge.tolerance ?? 0.01;
+    const ok =
+      cleaned !== '' && Number.isFinite(parsed) && Math.abs(parsed - activeChallenge.answer) <= tol;
+    setFeedback({
+      ok,
+      msg: ok
+        ? activeChallenge.explanation
+        : 'Not quite! Check your steps or reveal a Hint below.',
+    });
+    recordAttemptSubmission(cleaned, ok);
   };
 
   const handleInteractiveSubmit = () => {
-    if (solvedCurrent || current.type !== 'interactive-target') return;
-    if (Math.abs(sliderVal - current.target) <= current.tolerance) {
-      markCorrect(current.explanation);
-    } else {
-      const dir = sliderVal < current.target ? 'higher' : 'lower';
-      markWrong(`Close! Try aiming slightly ${dir} toward the target.`);
-    }
+    if (solvedCurrent || activeChallenge.type !== 'interactive-target') return;
+    const ok = Math.abs(sliderVal - activeChallenge.target) <= activeChallenge.tolerance;
+    const dir = sliderVal < activeChallenge.target ? 'higher' : 'lower';
+    setFeedback({
+      ok,
+      msg: ok
+        ? activeChallenge.explanation
+        : `Close! Try aiming slightly ${dir} toward the target.`,
+    });
+    recordAttemptSubmission(String(sliderVal), ok);
   };
 
   const handlePickStep = (stepText: string) => {
-    if (solvedCurrent || current.type !== 'step-builder') return;
+    if (solvedCurrent || activeChallenge.type !== 'step-builder') return;
     if (pickedSteps.includes(stepText)) return;
     const nextPicked = [...pickedSteps, stepText];
     setPickedSteps(nextPicked);
-    if (nextPicked.length === current.steps.length) {
-      const allMatch = nextPicked.every((s, i) => s === current.steps[i]);
-      if (allMatch) {
-        markCorrect(current.explanation);
-      } else {
-        markWrong('That order doesn’t quite flow logically—click "Clear Order" and try again!');
-      }
+    if (nextPicked.length === activeChallenge.steps.length) {
+      const ok = nextPicked.every((s, i) => s === activeChallenge.steps[i]);
+      setFeedback({
+        ok,
+        msg: ok
+          ? activeChallenge.explanation
+          : 'That order doesn’t quite flow logically—click "Clear Order" and try again!',
+      });
+      recordAttemptSubmission(nextPicked.join(' -> '), ok);
     }
   };
 
   const handleNext = () => {
     soundEngine.playClick();
+    if (isTransferMode) {
+      setActiveTransfer(null);
+      return;
+    }
+
     if (idx + 1 < challenges.length) {
       setIdx((i) => i + 1);
     } else {
-      const stars = totalMistakes === 0 ? 3 : totalMistakes <= 2 ? 2 : 1;
-      const xpEarned = 80 + stars * 30;
-      recordTrialResult(concept.id, stars, xpEarned);
+      const finalOutcomes =
+        currentOutcome && !trialOutcomes.some((o) => o.challengeId === currentOutcome.challengeId)
+          ? [...trialOutcomes, currentOutcome]
+          : trialOutcomes;
+      const summary = recordTrialCompletion(concept.id, finalOutcomes, {
+        questionAlreadyRecorded: true,
+      });
+      setTrialSummary(summary);
       soundEngine.playMasteryFanfare();
-      triggerBurst(realmColor, 70);
+      triggerBurst(summary.qualifiedForIndependent ? '#34D399' : realmColor, 70);
       setFinished(true);
     }
   };
 
-  if (finished) {
-    const stars = totalMistakes === 0 ? 3 : totalMistakes <= 2 ? 2 : 1;
+  if (finished && !isTransferMode) {
+    const summary = trialSummary ?? conceptRecord.lastAttempt;
+    const practiceStars = summary?.practiceStarsEarned ?? conceptRecord.practiceStars;
+    const qualified = summary?.qualifiedForIndependent ?? false;
     const leadsTo = LEADS_TO_MAP[concept.id] ?? [];
 
     return (
-      <div className="glass-panel animate-pop-in mx-auto max-w-2xl rounded-3xl p-8 text-center">
-        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-400/20 ring-1 ring-amber-400/50">
-          <Trophy className="h-8 w-8 text-amber-300" />
+      <div className="glass-panel animate-pop-in mx-auto max-w-2xl rounded-3xl p-7 text-center">
+        <div
+          className={`mx-auto flex h-16 w-16 items-center justify-center rounded-2xl ring-1 ${
+            qualified
+              ? 'bg-emerald-500/20 ring-emerald-400/50'
+              : 'bg-sky-500/20 ring-sky-400/50'
+          }`}
+        >
+          {qualified ? (
+            <Trophy className="h-8 w-8 text-emerald-300" />
+          ) : (
+            <Award className="h-8 w-8 text-sky-300" />
+          )}
         </div>
-        <h3 className="mt-4 font-display text-2xl font-bold text-white">
-          Trial Mastered: {concept.title}!
+
+        <div className="mt-3 flex justify-center">
+          <EvidenceBadge status={conceptRecord.evidenceStatus} />
+        </div>
+
+        <h3 className="mt-3 font-display text-2xl font-bold text-white" data-testid="trial-summary-heading">
+          {qualified
+            ? `Independent Mastery Verified: ${concept.title}!`
+            : `Practice Complete: ${concept.title}`}
         </h3>
-        <div className="mt-3 flex justify-center gap-2">
-          {[1, 2, 3].map((n) => (
-            <Star
-              key={n}
-              className={`h-8 w-8 ${
-                n <= stars ? 'fill-amber-400 text-amber-400' : 'text-slate-700'
-              }`}
-            />
-          ))}
+
+        {/* Practice Stars Display */}
+        <div className="mt-3 flex flex-col items-center gap-1">
+          <div className="flex justify-center gap-2" aria-label={`${practiceStars} of 3 Practice Stars`}>
+            {[1, 2, 3].map((n) => (
+              <Star
+                key={n}
+                className={`h-8 w-8 ${
+                  n <= practiceStars ? 'fill-amber-400 text-amber-400' : 'text-slate-700'
+                }`}
+              />
+            ))}
+          </div>
+          <span className="font-mono text-xs font-semibold text-slate-300">
+            Practice Stars: {practiceStars} / 3
+          </span>
         </div>
-        <p className="mt-3 text-sm text-slate-300">
-          You completed all {challenges.length} challenges with {totalMistakes} missteps and earned{' '}
-          <strong className="font-mono text-amber-300">+{80 + stars * 30} XP</strong>!
-        </p>
+
+        {/* Attempt Breakdown */}
+        {summary && (
+          <div className="mt-5 grid grid-cols-2 gap-2.5 text-left text-xs sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="text-slate-400">First-Try Unaided</div>
+              <div className="mt-1 font-mono text-base font-bold text-white">
+                {summary.firstTryUnaidedCount} / {summary.totalQuestions}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="text-slate-400">Hints Used</div>
+              <div className="mt-1 font-mono text-base font-bold text-amber-300">
+                {summary.hintedCount}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="text-slate-400">Wrong Attempts</div>
+              <div className="mt-1 font-mono text-base font-bold text-rose-300">
+                {summary.wrongSubmissions}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="text-slate-400">XP Awarded</div>
+              <div className="mt-1 font-mono text-base font-bold text-emerald-300" data-testid="trial-xp-earned">
+                +{summary.xpBreakdown.totalXp} XP
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* XP & Replay Policy Explanation */}
+        {summary && (
+          <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-left text-xs text-slate-300">
+            <div>{summary.xpBreakdown.policyNote}</div>
+            <div className="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-slate-400">
+              <span>First Completion: +{summary.xpBreakdown.firstCompletionXp}</span>
+              <span>Star Upgrade: +{summary.xpBreakdown.starUpgradeXp}</span>
+              <span>Independent Bonus: +{summary.xpBreakdown.independentEvidenceXp}</span>
+              <span>Repeat Practice: +{summary.xpBreakdown.repeatPracticeXp}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Offer Fresh Unhinted Transfer Check if still only Practice */}
+        {conceptRecord.evidenceStatus !== 'independent' && nextUnseenTransfer && (
+          <div className="mt-5 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 p-4 text-left">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-bold tracking-wider text-emerald-300 uppercase">
+                  <ShieldCheck className="h-4 w-4" />
+                  Prove Independent Transfer (Unaided)
+                </div>
+                <p className="mt-1 text-xs text-slate-200">
+                  Solve one fresh, unseen comparison on your first try with zero hints to upgrade{' '}
+                  <strong>Practice</strong> to <strong>Independent Evidence</strong> (+60 XP one-time bonus).
+                </p>
+              </div>
+              <button
+                onClick={() => startFreshTransfer(nextUnseenTransfer)}
+                className="shrink-0 rounded-xl bg-emerald-400 px-4 py-2 font-display text-xs font-bold text-slate-950 transition hover:bg-emerald-300"
+              >
+                Try Fresh Unaided Comparison →
+              </button>
+            </div>
+          </div>
+        )}
 
         {leadsTo.length > 0 && (
           <div className="mt-6 rounded-2xl border border-slate-800 bg-slate-950/75 p-4 text-left">
@@ -349,14 +550,15 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
           onClick={() => {
             soundEngine.playClick();
             setIdx(0);
-            setTotalMistakes(0);
             setStreak(0);
+            setTrialOutcomes([]);
+            setTrialSummary(null);
             setFinished(false);
           }}
           className="mt-6 inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-800"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          Replay Trial for 3★
+          Replay Practice Trial
         </button>
       </div>
     );
@@ -364,28 +566,38 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
-      {/* Progress & Streak Header */}
+      {/* Progress & Evidence Header */}
       <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5">
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-xs font-bold text-slate-400">
-            Challenge {idx + 1} / {challenges.length}
-          </span>
-          <div className="flex gap-1.5">
-            {challenges.map((ch, i) => (
-              <span
-                key={ch.id}
-                className={`h-2.5 w-7 rounded-full transition ${
-                  i < idx
-                    ? 'bg-emerald-400'
-                    : i === idx
-                      ? 'bg-amber-400'
-                      : 'bg-slate-800'
-                }`}
-              />
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isTransferMode ? (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-200">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Fresh Transfer Check (Unaided · No Hints)
+            </span>
+          ) : (
+            <>
+              <span className="font-mono text-xs font-bold text-slate-400">
+                Challenge {idx + 1} / {challenges.length}
+              </span>
+              <div className="flex gap-1.5">
+                {challenges.map((ch, i) => (
+                  <span
+                    key={ch.id}
+                    className={`h-2.5 w-7 rounded-full transition ${
+                      i < idx
+                        ? 'bg-emerald-400'
+                        : i === idx
+                          ? 'bg-amber-400'
+                          : 'bg-slate-800'
+                    }`}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </div>
-        <div className="flex items-center gap-3 text-xs font-bold">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+          <EvidenceBadge status={conceptRecord.evidenceStatus} compact showUnattempted />
           <span className="flex items-center gap-1 rounded-lg bg-amber-400/15 px-2.5 py-1 text-amber-300">
             <Flame className="h-3.5 w-3.5" />
             Streak: {streak}
@@ -396,32 +608,39 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
       {/* Challenge Card */}
       <div className="glass-panel space-y-5 rounded-3xl p-6">
         <div>
-          <span className="rounded-md bg-sky-500/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-sky-300 uppercase">
-            {current.type.replace('-', ' ')}
-          </span>
-          <h3 className="mt-2 font-display text-xl font-bold text-white">{current.title}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-md bg-sky-500/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-sky-300 uppercase">
+              {isTransferMode ? 'unaided transfer' : activeChallenge.type.replace('-', ' ')}
+            </span>
+            {alreadySeenCurrent && !isTransferMode && (
+              <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
+                Previously Seen (Practice Only)
+              </span>
+            )}
+          </div>
+          <h3 className="mt-2 font-display text-xl font-bold text-white">{activeChallenge.title}</h3>
           <p className="mt-2 text-base leading-relaxed text-slate-200">
-            <RichMathText text={current.prompt} />
+            <RichMathText text={activeChallenge.prompt} />
           </p>
-          {'mathTex' in current && current.mathTex && (
+          {'mathTex' in activeChallenge && activeChallenge.mathTex && (
             <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3 text-center text-amber-200">
-              <MathTex tex={current.mathTex} display />
+              <MathTex tex={activeChallenge.mathTex} display />
             </div>
           )}
         </div>
 
         {/* Mechanic 1: Scenario Choice */}
-        {current.type === 'scenario-choice' && (
+        {activeChallenge.type === 'scenario-choice' && (
           <div className="grid gap-2.5">
-            {current.options.map((opt, optIdx) => {
+            {activeChallenge.options.map((opt, optIdx) => {
               const isSelected = selectedOpt === optIdx;
-              const isRight = solvedCurrent && optIdx === current.correctIndex;
-              const isWrong = isSelected && optIdx !== current.correctIndex && !solvedCurrent;
+              const isRight = solvedCurrent && optIdx === activeChallenge.correctIndex;
+              const isWrong = isSelected && optIdx !== activeChallenge.correctIndex && !solvedCurrent;
               return (
                 <button
                   key={optIdx}
                   onClick={() => handleChoice(optIdx)}
-                  className={`flex items-center justify-between rounded-xl border p-4 text-left text-sm font-medium transition ${
+                  className={`flex items-center justify-between rounded-xl border p-4 text-left text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                     isRight
                       ? 'border-emerald-400 bg-emerald-500/20 text-white'
                       : isWrong
@@ -441,20 +660,21 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
         )}
 
         {/* Mechanic 2: Numeric Input */}
-        {current.type === 'numeric-input' && (
+        {activeChallenge.type === 'numeric-input' && (
           <form onSubmit={handleNumericSubmit} className="flex flex-wrap items-center gap-3">
             <input
               type="text"
               inputMode="decimal"
+              aria-label="Numeric answer"
               value={numInput}
               onChange={(e) => setNumInput(e.target.value)}
               disabled={solvedCurrent}
               placeholder="Type your answer..."
               className="min-w-[200px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 font-mono text-base text-white outline-none focus:border-amber-400"
             />
-            {current.unit && (
+            {activeChallenge.unit && (
               <span className="rounded-lg bg-slate-900 px-3 py-2 font-mono text-sm font-bold text-slate-300">
-                {current.unit}
+                {activeChallenge.unit}
               </span>
             )}
             <button
@@ -468,21 +688,21 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
         )}
 
         {/* Mechanic 3: Interactive Target */}
-        {current.type === 'interactive-target' && (
+        {activeChallenge.type === 'interactive-target' && (
           <div className="space-y-4">
-            <InteractiveTargetPreview challenge={current} value={sliderVal} />
+            <InteractiveTargetPreview challenge={activeChallenge} value={sliderVal} />
             <label className="block space-y-1.5 text-xs">
               <div className="flex justify-between font-semibold text-slate-200">
-                <span>{current.sliderLabel}</span>
+                <span>{activeChallenge.sliderLabel}</span>
                 <span className="font-mono text-amber-300">
-                  {sliderVal} {current.unit ?? ''}
+                  {sliderVal} {activeChallenge.unit ?? ''}
                 </span>
               </div>
               <input
                 type="range"
-                min={current.min}
-                max={current.max}
-                step={current.step}
+                min={activeChallenge.min}
+                max={activeChallenge.max}
+                step={activeChallenge.step}
                 value={sliderVal}
                 disabled={solvedCurrent}
                 onChange={(e) => setSliderVal(Number(e.target.value))}
@@ -500,11 +720,13 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
         )}
 
         {/* Mechanic 4: Step Builder */}
-        {current.type === 'step-builder' && (
+        {activeChallenge.type === 'step-builder' && (
           <div className="space-y-4">
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-bold text-slate-400">
-                <span>Click steps in logical order ({pickedSteps.length}/{current.steps.length}):</span>
+                <span>
+                  Click steps in logical order ({pickedSteps.length}/{activeChallenge.steps.length}):
+                </span>
                 {!solvedCurrent && pickedSteps.length > 0 && (
                   <button
                     onClick={() => {
@@ -547,36 +769,87 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
         {/* Feedback Banner */}
         {feedback && (
           <div
-            className={`animate-pop-in flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${
+            className={`animate-pop-in space-y-3 rounded-2xl border p-4 ${
               feedback.ok
                 ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
                 : 'border-rose-400/40 bg-rose-500/15 text-rose-100'
             }`}
           >
-            <div className="flex items-start gap-2.5 text-sm">
-              {feedback.ok ? (
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
-              ) : (
-                <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
-              )}
-              <span>
-                <RichMathText text={feedback.msg} />
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-sm">
+                {feedback.ok ? (
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
+                ) : (
+                  <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+                )}
+                <div className="space-y-1">
+                  <div>
+                    <RichMathText text={feedback.msg} />
+                  </div>
+                  {solvedCurrent && currentOutcome && !isTransferMode && (
+                    <div
+                      data-testid="question-outcome-tag"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-950/60 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200"
+                    >
+                      {currentOutcome.outcome === 'independent'
+                        ? 'Recorded: First-try unaided (eligible for Independent Evidence)'
+                        : 'Recorded as Practice (assisted or corrected)'}
+                    </div>
+                  )}
+                  {solvedCurrent && transferResultBanner && (
+                    <div
+                      data-testid="transfer-outcome-tag"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-950/70 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200"
+                    >
+                      {transferResultBanner.status === 'independent'
+                        ? `Independent Evidence Verified${
+                            transferResultBanner.xpAwarded > 0
+                              ? ` (+${transferResultBanner.xpAwarded} XP bonus)`
+                              : ' (one-time bonus already claimed)'
+                          }`
+                        : 'Recorded as Practice (retry or correction on transfer check)'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {solvedCurrent &&
+                  !isTransferMode &&
+                  currentOutcome?.outcome === 'practice' &&
+                  nextUnseenTransfer &&
+                  conceptRecord.evidenceStatus !== 'independent' && (
+                    <button
+                      onClick={() => startFreshTransfer(nextUnseenTransfer)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300/60 bg-emerald-950/60 px-3.5 py-2 font-display text-xs font-bold text-emerald-200 hover:bg-emerald-900/70"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Try Fresh Unaided Comparison
+                    </button>
+                  )}
+
+                {solvedCurrent && (
+                  <button
+                    onClick={handleNext}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 font-display text-xs font-bold text-slate-950 hover:bg-emerald-300"
+                  >
+                    {isTransferMode
+                      ? finished
+                        ? 'Back to Trial Summary'
+                        : 'Return to Trial'
+                      : idx + 1 < challenges.length
+                        ? 'Next Challenge'
+                        : 'Finish Trial'}
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             </div>
-            {solvedCurrent && (
-              <button
-                onClick={handleNext}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 font-display text-xs font-bold text-slate-950 hover:bg-emerald-300"
-              >
-                {idx + 1 < challenges.length ? 'Next Challenge' : 'Finish Trial'}
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            )}
           </div>
         )}
 
-        {/* 2-Tier Hint Lantern */}
-        {!solvedCurrent && (
+        {/* 2-Tier Hint Lantern (hidden on Unaided Transfer Checks) */}
+        {!solvedCurrent && !isTransferMode && (
           <div className="border-t border-slate-800/80 pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
@@ -602,11 +875,11 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
             {hintLevel >= 1 && (
               <div className="mt-2 space-y-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 p-3 text-xs text-sky-100">
                 <div>
-                  <strong>Hint 1:</strong> <RichMathText text={current.hints[0]} />
+                  <strong>Hint 1:</strong> <RichMathText text={activeChallenge.hints[0]} />
                 </div>
                 {hintLevel >= 2 && (
                   <div>
-                    <strong>Hint 2:</strong> <RichMathText text={current.hints[1]} />
+                    <strong>Hint 2:</strong> <RichMathText text={activeChallenge.hints[1]} />
                   </div>
                 )}
               </div>

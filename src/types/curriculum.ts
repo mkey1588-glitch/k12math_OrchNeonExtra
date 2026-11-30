@@ -184,5 +184,67 @@ export interface ConceptNode {
   labIntro: string;
   discoveryQuests: DiscoveryQuest[];
   challenges: Challenge[];
+  transferChallenges?: Challenge[];
   mapCoord: { col: number; row: number };
+}
+
+export type EvidenceStatus = 'none' | 'legacy_practice' | 'practice' | 'independent';
+
+export type QuestionEvidenceStatus = 'practice' | 'independent';
+
+export interface QuestionAttemptOutcome {
+  challengeId: string;
+  alreadySeenBeforeAttempt: boolean;
+  hintUsed: boolean;
+  hintsUsedCount: number;
+  firstSubmissionCorrect: boolean;
+  firstSubmittedValue: string;
+  wrongSubmissions: number;
+  solved: boolean;
+  isTransfer?: boolean;
+  outcome: QuestionEvidenceStatus;
+}
+
+export interface QuestionHistoryRecord {
+  challengeId: string;
+  seenCount: number;
+  firstSubmissionCorrect: boolean;
+  lastFirstSubmissionCorrect: boolean;
+  everHinted: boolean;
+  status: QuestionEvidenceStatus;
+  independentRecordedAt?: number;
+}
+
+export interface TrialXpBreakdown {
+  firstCompletionXp: number;
+  starUpgradeXp: number;
+  independentEvidenceXp: number;
+  repeatPracticeXp: number;
+  totalXp: number;
+  policyNote: string;
+}
+
+export interface TrialAttemptSummary {
+  timestamp: number;
+  totalQuestions: number;
+  firstTryUnaidedCount: number;
+  hintedCount: number;
+  wrongSubmissions: number;
+  alreadySeenCount: number;
+  practiceStarsEarned: number;
+  qualifiedForIndependent: boolean;
+  xpBreakdown: TrialXpBreakdown;
+}
+
+export interface ConceptProgressRecord {
+  conceptId: string;
+  practiceStars: number;
+  evidenceStatus: EvidenceStatus;
+  firstCompletionAwarded: boolean;
+  independentBonusAwarded: boolean;
+  assistedCompletions: number;
+  unaidedCompletions: number;
+  legacyMigrated: boolean;
+  transferPassedIds: string[];
+  lastAttempt?: TrialAttemptSummary;
 }

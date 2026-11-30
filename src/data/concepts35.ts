@@ -348,6 +348,105 @@ export const CONCEPTS_35: ConceptNode[] = [
         explanation: '6/6 = 1 whole chocolate bar.',
       },
     ],
+    transferChallenges: [
+      {
+        id: 'g3-frac-transfer-1',
+        type: 'scenario-choice',
+        title: 'Fresh Transfer: Flatbread Shares',
+        prompt:
+          'Two identical flatbreads come out of the oven. You may take 1/4 of Flatbread A or 1/8 of Flatbread B. Which gives you MORE flatbread?',
+        options: [
+          {
+            label: '1/4 of Flatbread A',
+            feedback:
+              'Independent transfer verified! Cutting into 4 equal shares gives pieces twice as large as cutting into 8.',
+          },
+          {
+            label: '1/8 of Flatbread B because 8 is larger than 4',
+            feedback:
+              'Watch out! More cuts mean SMALLER individual pieces, so 1/8 is half the size of 1/4.',
+          },
+          {
+            label: 'Both shares are the exact same amount',
+            feedback:
+              '4 equal pieces vs. 8 equal pieces of identical flatbreads cannot be equal.',
+          },
+          {
+            label: 'Cannot tell without measuring diameter',
+            feedback: 'The problem tells us both flatbreads are identical!',
+          },
+        ],
+        correctIndex: 0,
+        hints: [
+          'Would sharing 1 flatbread among 4 friends give larger slices than among 8 friends?',
+          'Fewer equal cuts means bigger slices.',
+        ],
+      },
+      {
+        id: 'g3-frac-transfer-2',
+        type: 'scenario-choice',
+        title: 'Fresh Transfer: Watermelon Wedges',
+        prompt:
+          'Two identical watermelons are sliced fairly. Would 1/2 of Watermelon A or 1/5 of Watermelon B give you a larger piece?',
+        options: [
+          {
+            label: '1/2 of Watermelon A',
+            feedback:
+              'Spot on! Sharing into 2 halves beats sharing into 5 fifths.',
+          },
+          {
+            label: '1/5 of Watermelon B because 5 > 2',
+            feedback:
+              'Careful! A larger denominator splits the same melon into smaller slices.',
+          },
+          {
+            label: 'They give the same size wedge',
+            feedback: '2 equal wedges vs. 5 equal wedges have different sizes.',
+          },
+          {
+            label: 'Neither is a fair share',
+            feedback: 'Both melons are sliced fairly into equal parts.',
+          },
+        ],
+        correctIndex: 0,
+        hints: [
+          'Compare splitting 1 whole melon with 2 people vs. 5 people.',
+          'Smaller denominator means larger slices.',
+        ],
+      },
+      {
+        id: 'g3-frac-transfer-3',
+        type: 'scenario-choice',
+        title: 'Fresh Transfer: Ribbon Lengths',
+        prompt:
+          'Two identical craft ribbons are cut into equal strips. Which strip is LONGER: 1/5 of Ribbon A or 1/10 of Ribbon B?',
+        options: [
+          {
+            label: '1/5 of Ribbon A',
+            feedback:
+              'Yes! Dividing into 5 equal strips gives twice the length of dividing into 10 strips.',
+          },
+          {
+            label: '1/10 of Ribbon B because 10 is double 5',
+            feedback:
+              'Dividing by 10 cuts the ribbon into smaller pieces than dividing by 5!',
+          },
+          {
+            label: 'Both strips have equal length',
+            feedback: '1/5 is twice as long as 1/10.',
+          },
+          {
+            label: '1/10 is longer only if cut vertically',
+            feedback: 'Equal partitions of identical ribbons depend only on how many parts were cut.',
+          },
+        ],
+        correctIndex: 0,
+        hints: [
+          'Think of folding a ribbon into 5 equal parts vs. 10 equal parts.',
+          'Fewer folds = longer pieces.',
+        ],
+      },
+    ],
     mapCoord: { col: 5, row: 0 },
   },
   {

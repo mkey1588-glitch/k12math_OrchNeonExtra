@@ -4,41 +4,15 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { LabComponentProps, QuestSidebar } from './LabShell';
 import { MathTex } from '../common/MathTex';
 import { soundEngine } from '../../audio/soundEngine';
-
-type CurveId = 'quad' | 'cubic' | 'sine';
-
-const CURVES: Record<
-  CurveId,
-  {
-    label: string;
-    tex: string;
-    f: (x: number) => number;
-    df: (x: number) => number;
-    exact02: number;
-  }
-> = {
-  quad: {
-    label: 'x²',
-    tex: 'f(x)=x^2',
-    f: (x) => x * x,
-    df: (x) => 2 * x,
-    exact02: 8 / 3,
-  },
-  cubic: {
-    label: 'x³ - 3x',
-    tex: 'f(x)=x^3-3x',
-    f: (x) => x * x * x - 3 * x,
-    df: (x) => 3 * x * x - 3,
-    exact02: 4 - 6, // -2
-  },
-  sine: {
-    label: '2 + sin(x)',
-    tex: 'f(x)=2+\\sin(x)',
-    f: (x) => 2 + Math.sin(x),
-    df: (x) => Math.cos(x),
-    exact02: 4 - Math.cos(2) + Math.cos(0), // 5 - cos(2)
-  },
-};
+import {
+  INTEGRAL_BOUNDS,
+  INTEGRAL_CURVES,
+  IntegralCurveId,
+  RiemannMethod,
+  computeDiskRiemannVolume,
+  computeRiemannSum,
+  computeSweptVolume,
+} from '../../math/integrals';
 
 export const CalculusLab3D: React.FC<LabComponentProps> = ({
   concept,
@@ -52,35 +26,38 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
   const [delta, setDelta] = useState(0.5);
 
   // Derivatives state
-  const [curveId, setCurveId] = useState<CurveId>('quad');
+  const [curveId, setCurveId] = useState<IntegralCurveId>('quad');
   const [x0, setX0] = useState(1.0);
   const [dx, setDx] = useState(1.2);
 
   // Integrals state
   const [rects, setRects] = useState(8);
-  const [method, setMethod] = useState<'left' | 'mid' | 'right'>('mid');
+  const [method, setMethod] = useState<RiemannMethod>('mid');
   const [show3DRev, setShow3DRev] = useState(false);
-  const [revAngle, setRevAngle] = useState(300);
+  const [revAngle, setRevAngle] = useState(360);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const threeMountRef = useRef<HTMLDivElement | null>(null);
 
-  const curve = CURVES[curveId];
+  const curve = INTEGRAL_CURVES[curveId];
   const secantSlope = (curve.f(x0 + dx) - curve.f(x0)) / dx;
   const tangentSlope = curve.df(x0);
 
-  const riemannApprox = useMemo(() => {
-    const a = 0;
-    const b = 2;
-    const w = (b - a) / rects;
-    let sum = 0;
-    for (let i = 0; i < rects; i++) {
-      const sampleX =
-        method === 'left' ? a + i * w : method === 'right' ? a + (i + 1) * w : a + (i + 0.5) * w;
-      sum += curve.f(sampleX) * w;
-    }
-    return sum;
-  }, [rects, method, curve]);
+  const riemannApprox = useMemo(
+    () => computeRiemannSum(curveId, rects, method, INTEGRAL_BOUNDS),
+    [curveId, rects, method]
+  );
+
+  const sweptVol = useMemo(
+    () => computeSweptVolume(curveId, revAngle),
+    [curveId, revAngle]
+  );
+
+  const diskApprox = useMemo(
+    () => computeDiskRiemannVolume(curveId, rects, method, revAngle, INTEGRAL_BOUNDS),
+    [curveId, rects, method, revAngle]
+  );
 
   // Quests
   useEffect(() => {
@@ -94,7 +71,18 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       if (rects >= 40) onCompleteQuest('g12-int-q1');
       if (show3DRev && revAngle >= 270) onCompleteQuest('g12-int-q2');
     }
-  }, [variant, limitMode, zoom, delta, dx, tangentSlope, rects, show3DRev, revAngle, onCompleteQuest]);
+  }, [
+    variant,
+    limitMode,
+    zoom,
+    delta,
+    dx,
+    tangentSlope,
+    rects,
+    show3DRev,
+    revAngle,
+    onCompleteQuest,
+  ]);
 
   // 2D High-DPI Calculus Canvas (Limits, Derivatives, 2D Riemann Integrals)
   useEffect(() => {
@@ -120,7 +108,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       const toX = (x: number) => ((x - (cx - spanX)) / (2 * spanX)) * W;
       const toY = (y: number) => H - ((y - (cy - spanY)) / (2 * spanY)) * H;
 
-      // Grid
       ctx.strokeStyle = 'rgba(148,163,184,0.12)';
       ctx.lineWidth = 1;
       for (let gx = Math.floor(cx - spanX); gx <= Math.ceil(cx + spanX); gx++) {
@@ -136,7 +123,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
         ctx.stroke();
       }
 
-      // Curve
       ctx.strokeStyle = '#38BDF8';
       ctx.lineWidth = 3;
       if (limitMode === 'hole') {
@@ -148,7 +134,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
           else ctx.lineTo(toX(x), toY(y));
         }
         ctx.stroke();
-        // Open hole at (2, 4)
         ctx.fillStyle = '#070B14';
         ctx.strokeStyle = '#F472B6';
         ctx.lineWidth = 3;
@@ -157,12 +142,10 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
         ctx.fill();
         ctx.stroke();
       } else {
-        // Left piece y = 2
         ctx.beginPath();
         ctx.moveTo(toX(cx - spanX), toY(2));
         ctx.lineTo(toX(2), toY(2));
         ctx.stroke();
-        // Right piece y = 4.5
         ctx.beginPath();
         ctx.moveTo(toX(2), toY(4.5));
         ctx.lineTo(toX(cx + spanX), toY(4.5));
@@ -180,7 +163,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
         ctx.stroke();
       }
 
-      // Left & right approaching probes
       const lx = 2 - delta;
       const rx = 2 + delta;
       const ly = limitMode === 'hole' ? lx + 2 : 2;
@@ -203,7 +185,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       const topY = (y: number) => 170 - y * 24;
       const botY = (y: number) => 285 - y * 10;
 
-      // Top panel axes
       ctx.strokeStyle = 'rgba(148,163,184,0.22)';
       ctx.beginPath();
       ctx.moveTo(0, topY(0));
@@ -212,7 +193,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       ctx.lineTo(toX(0), 205);
       ctx.stroke();
 
-      // Main curve f(x)
       ctx.strokeStyle = '#38BDF8';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -224,7 +204,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       }
       ctx.stroke();
 
-      // Tangent line (gold)
       ctx.strokeStyle = 'rgba(245, 183, 73, 0.55)';
       ctx.setLineDash([6, 4]);
       ctx.lineWidth = 2;
@@ -234,7 +213,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Secant line (pink)
       const x1 = x0 + dx;
       ctx.strokeStyle = '#F472B6';
       ctx.lineWidth = 2.5;
@@ -243,7 +221,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       ctx.lineTo(toX(x1 + 1.2), topY(curve.f(x1) + 1.2 * secantSlope));
       ctx.stroke();
 
-      // Points
       ctx.fillStyle = '#F5B749';
       ctx.beginPath();
       ctx.arc(toX(x0), topY(curve.f(x0)), 6, 0, Math.PI * 2);
@@ -253,7 +230,6 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       ctx.arc(toX(x1), topY(curve.f(x1)), 5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Divider & f'(x) panel below
       ctx.strokeStyle = 'rgba(148,163,184,0.25)';
       ctx.beginPath();
       ctx.moveTo(0, 215);
@@ -284,21 +260,21 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       return;
     }
 
-    // Integrals 2D Riemann mode
+    // Integrals 2D Riemann mode over [0, 2]
     const toX = (x: number) => ((x + 0.4) / 2.8) * W;
-    const toY = (y: number) => 295 - y * 44;
+    const toY = (y: number) => 255 - y * 40;
 
     ctx.strokeStyle = 'rgba(148,163,184,0.25)';
     ctx.beginPath();
     ctx.moveTo(0, toY(0));
     ctx.lineTo(W, toY(0));
     ctx.moveTo(toX(0), 20);
-    ctx.lineTo(toX(0), 330);
+    ctx.lineTo(toX(0), 335);
     ctx.stroke();
 
-    const w = 2 / rects;
+    const w = (INTEGRAL_BOUNDS.b - INTEGRAL_BOUNDS.a) / rects;
     for (let i = 0; i < rects; i++) {
-      const xL = i * w;
+      const xL = INTEGRAL_BOUNDS.a + i * w;
       const sampleX = method === 'left' ? xL : method === 'right' ? xL + w : xL + w / 2;
       const val = curve.f(sampleX);
       const rx = toX(xL);
@@ -323,9 +299,23 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
       else ctx.lineTo(toX(x), toY(y));
     }
     ctx.stroke();
-  }, [variant, limitMode, zoom, delta, curveId, curve, x0, dx, secantSlope, tangentSlope, rects, method, show3DRev]);
+  }, [
+    variant,
+    limitMode,
+    zoom,
+    delta,
+    curveId,
+    curve,
+    x0,
+    dx,
+    secantSlope,
+    tangentSlope,
+    rects,
+    method,
+    show3DRev,
+  ]);
 
-  // 3D Solid of Revolution WebGL (when active in integrals lab)
+  // 3D Solid of Revolution WebGL (aligned horizontally around the X-axis over [0, 2])
   const revParamsRef = useRef({ curveId, revAngle });
   revParamsRef.current = { curveId, revAngle };
 
@@ -346,57 +336,110 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
         0.1,
         100
       );
-      camera.position.set(4.5, 3.2, 5.2);
+      camera.position.set(1.2, 2.8, 5.4);
 
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      const gl = renderer.getContext();
+      if (!gl) {
+        renderer.dispose();
+        setWebglUnavailable(true);
+        return undefined;
+      }
+      setWebglUnavailable(false);
+
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(container.clientWidth, container.clientHeight);
       container.appendChild(renderer.domElement);
 
       controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
-      controls.target.set(0, 1, 0);
+      controls.target.set(1.0, 0, 0);
 
       scene.add(new THREE.AmbientLight(0xe2e8f0, 0.95));
       const dl = new THREE.DirectionalLight(0xf472b6, 1.35);
-      dl.position.set(6, 10, 6);
+      dl.position.set(5, 8, 6);
       scene.add(dl);
-      scene.add(new THREE.GridHelper(10, 10, 0x334155, 0x1e293b));
+      const fill = new THREE.DirectionalLight(0x38bdf8, 0.7);
+      fill.position.set(-4, -4, -3);
+      scene.add(fill);
 
-      let latheMesh: THREE.Mesh | null = null;
+      const grid = new THREE.GridHelper(10, 10, 0x334155, 0x1e293b);
+      grid.position.y = -2.8;
+      scene.add(grid);
+
+      // Horizontal X-axis rod from x = -0.3 to 2.5
+      const axisGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-0.3, 0, 0),
+        new THREE.Vector3(2.5, 0, 0),
+      ]);
+      const axisMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+      scene.add(new THREE.Line(axisGeo, axisMat));
+
+      const dynamicGroup = new THREE.Group();
+      scene.add(dynamicGroup);
+
       let lastSig = '';
+      const cleanup: { geos: THREE.BufferGeometry[]; mats: THREE.Material[] } = {
+        geos: [],
+        mats: [],
+      };
+
+      const clearDynamic = () => {
+        while (dynamicGroup.children.length > 0) {
+          dynamicGroup.remove(dynamicGroup.children[0]);
+        }
+        cleanup.geos.forEach((g) => g.dispose());
+        cleanup.mats.forEach((m) => m.dispose());
+        cleanup.geos = [];
+        cleanup.mats = [];
+      };
 
       const rebuild = () => {
         const { curveId: cid, revAngle: deg } = revParamsRef.current;
         const sig = `${cid}-${deg}`;
         if (sig === lastSig) return;
         lastSig = sig;
+        clearDynamic();
 
-        if (latheMesh) {
-          scene.remove(latheMesh);
-          latheMesh.geometry.dispose();
-          (latheMesh.material as THREE.Material).dispose();
+        const c = INTEGRAL_CURVES[cid];
+        const yScale = 0.65;
+        const profilePts: THREE.Vector2[] = [];
+        const curve3DPts: THREE.Vector3[] = [];
+
+        const steps = 64;
+        for (let i = 0; i <= steps; i++) {
+          const x = INTEGRAL_BOUNDS.a + (i / steps) * (INTEGRAL_BOUNDS.b - INTEGRAL_BOUNDS.a);
+          const yVal = c.f(x);
+          const r = Math.abs(yVal) * yScale;
+          profilePts.push(new THREE.Vector2(r, x));
+          curve3DPts.push(new THREE.Vector3(x, yVal * yScale, 0));
         }
 
-        const c = CURVES[cid];
-        const pts: THREE.Vector2[] = [];
-        for (let i = 0; i <= 28; i++) {
-          const x = (i / 28) * 2;
-          const r = Math.max(0.05, Math.abs(c.f(x)) * 0.6);
-          pts.push(new THREE.Vector2(r, x * 1.3));
+        // Generating 2D curve highlight
+        const curveGeo = new THREE.BufferGeometry().setFromPoints(curve3DPts);
+        const curveMat = new THREE.LineBasicMaterial({ color: 0xf5b749 });
+        cleanup.geos.push(curveGeo);
+        cleanup.mats.push(curveMat);
+        dynamicGroup.add(new THREE.Line(curveGeo, curveMat));
+
+        if (deg > 0) {
+          const geo = new THREE.LatheGeometry(profilePts, 48, 0, (deg * Math.PI) / 180);
+          const mat = new THREE.MeshStandardMaterial({
+            color: 0xf472b6,
+            emissive: 0xdb2777,
+            emissiveIntensity: 0.25,
+            roughness: 0.28,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.82,
+          });
+          cleanup.geos.push(geo);
+          cleanup.mats.push(mat);
+          const latheMesh = new THREE.Mesh(geo, mat);
+          // Rotate +Y axis of LatheGeometry onto +X axis
+          latheMesh.rotation.z = -Math.PI / 2;
+          dynamicGroup.add(latheMesh);
         }
-        const geo = new THREE.LatheGeometry(pts, 36, 0, (deg * Math.PI) / 180);
-        const mat = new THREE.MeshStandardMaterial({
-          color: 0xf472b6,
-          emissive: 0xdb2777,
-          emissiveIntensity: 0.25,
-          roughness: 0.28,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.85,
-        });
-        latheMesh = new THREE.Mesh(geo, mat);
-        scene.add(latheMesh);
       };
 
       const observer = new ResizeObserver(() => {
@@ -423,19 +466,105 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
         cancelAnimationFrame(rafId);
         observer.disconnect();
         controls?.dispose();
-        if (latheMesh) {
-          latheMesh.geometry.dispose();
-          (latheMesh.material as THREE.Material).dispose();
-        }
+        clearDynamic();
+        axisGeo.dispose();
+        axisMat.dispose();
         if (renderer) {
           renderer.dispose();
           renderer.domElement.remove();
         }
       };
     } catch {
+      setWebglUnavailable(true);
       return undefined;
     }
   }, [variant, show3DRev]);
+
+  // SVG Cross-Section Fallback when WebGL is unavailable in 3D Revolution mode
+  const renderNonWebGLFallback = () => {
+    const svgW = 520;
+    const svgH = 260;
+    const toSvgX = (x: number) => 60 + (x / 2) * 400;
+    const toSvgY = (y: number) => 130 - y * 24;
+
+    const topPts: string[] = [];
+    const botPts: string[] = [];
+    for (let i = 0; i <= 60; i++) {
+      const x = (i / 60) * 2;
+      const r = Math.abs(curve.f(x));
+      topPts.push(`${toSvgX(x)},${toSvgY(r)}`);
+      botPts.unshift(`${toSvgX(x)},${toSvgY(-r)}`);
+    }
+
+    return (
+      <div
+        data-testid="rev-webgl-fallback"
+        className="flex w-full flex-col gap-3 rounded-xl border border-slate-800 bg-slate-950/90 p-4 text-left"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="rounded-md bg-amber-400/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-amber-300">
+            WebGL Unavailable — Accessible Axial Profile & Volume View
+          </span>
+          <span className="font-mono text-xs font-bold text-pink-200">
+            Sweep: {revAngle}° · {sweptVol.symbolicText} ≈ {sweptVol.decimalText} cubic units
+          </span>
+        </div>
+
+        <svg
+          viewBox={`0 0 ${svgW} ${svgH}`}
+          className="h-auto w-full rounded-xl border border-slate-800 bg-[#060A13]"
+          role="img"
+          aria-label={`Axial cross section of ${curve.label} rotated ${revAngle} degrees around the x-axis from 0 to 2`}
+        >
+          <line x1="30" y1="130" x2="490" y2="130" stroke="#38BDF8" strokeWidth="2" />
+          <line x1="60" y1="20" x2="60" y2="240" stroke="#64748B" strokeWidth="1.5" />
+          {revAngle > 0 && (
+            <polygon
+              points={[...topPts, ...botPts].join(' ')}
+              fill="rgba(244, 114, 182, 0.25)"
+              stroke="#F472B6"
+              strokeWidth="2"
+            />
+          )}
+          <polyline
+            points={Array.from({ length: 61 }, (_, i) => {
+              const x = (i / 60) * 2;
+              return `${toSvgX(x)},${toSvgY(curve.f(x))}`;
+            }).join(' ')}
+            fill="none"
+            stroke="#F5B749"
+            strokeWidth="3"
+          />
+          <text x="60" y="252" fill="#94A3B8" fontSize="11" fontFamily="JetBrains Mono">x = 0</text>
+          <text x="445" y="252" fill="#94A3B8" fontSize="11" fontFamily="JetBrains Mono">x = 2</text>
+          <text x="275" y="24" fill="#F5B749" fontSize="11" fontFamily="JetBrains Mono">
+            Curve: {curve.label} on [0, 2] (axis: x-axis)
+          </text>
+        </svg>
+
+        <div className="grid gap-2 text-xs text-slate-200 sm:grid-cols-3">
+          <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="text-slate-400">Curve & Bounds</div>
+            <div className="mt-0.5 font-mono font-bold text-white">
+              y = {curve.label}, x ∈ [0, 2]
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="text-slate-400">Rotation & Sweep</div>
+            <div className="mt-0.5 font-mono font-bold text-sky-300">
+              x-axis · {revAngle}° ({(revAngle / 360 * 100).toFixed(0)}%)
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="text-slate-400">Swept Volume</div>
+            <div className="mt-0.5 font-mono font-bold text-pink-300">
+              {sweptVol.symbolicText} ≈ {sweptVol.decimalText} cubic units
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="grid gap-5 lg:grid-cols-[1.55fr_1fr]">
@@ -448,39 +577,48 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
                 : variant === 'derivatives'
                   ? 'Tangent Speedometer & Secant Snap'
                   : show3DRev
-                    ? '3D Solid of Revolution (Lathe)'
-                    : 'Riemann Sum Area Integrator'}
+                    ? '3D Solid of Revolution (x-axis · [0, 2])'
+                    : 'Riemann Sum Area Integrator ([0, 2])'}
             </span>
             <h3 className="font-display text-base font-bold text-white">
               {variant === 'limits'
                 ? limitMode === 'hole'
                   ? 'Removable Hole at x = 2'
                   : 'Step Jump Discontinuity at x = 2'
-                : `Curve: ${curve.label}`}
+                : `Curve: ${curve.label} on [0, 2]`}
             </h3>
           </div>
 
-          <div className="rounded-xl border border-pink-400/35 bg-pink-500/15 px-3 py-1 font-mono text-xs font-bold text-pink-200">
+          <div
+            data-testid="calculus-primary-readout"
+            className="rounded-xl border border-pink-400/35 bg-pink-500/15 px-3 py-1 font-mono text-xs font-bold text-pink-200"
+          >
             {variant === 'limits' &&
               (limitMode === 'hole'
                 ? `L⁻=${(4 - delta).toFixed(2)} | L⁺=${(4 + delta).toFixed(2)}`
                 : 'L⁻=2.00 ≠ L⁺=4.50')}
             {variant === 'derivatives' &&
               `Secant=${secantSlope.toFixed(2)} · Tangent=${tangentSlope.toFixed(2)}`}
-            {variant === 'integrals' &&
-              `Approx=${riemannApprox.toFixed(3)} · Exact=${curve.exact02.toFixed(3)}`}
+            {variant === 'integrals' && !show3DRev &&
+              `Approx=${riemannApprox.toFixed(3)} · Exact=${curve.exactSignedAreaText} sq units`}
+            {variant === 'integrals' && show3DRev &&
+              `Volume=${sweptVol.symbolicText} (${sweptVol.decimalText} cubic units) · Sweep ${revAngle}°`}
           </div>
         </div>
 
         <div className="relative flex flex-1 items-center justify-center bg-[#060A13]/80 p-2">
           {variant === 'integrals' && show3DRev ? (
-            <div ref={threeMountRef} className="h-[330px] w-full" />
+            webglUnavailable ? (
+              renderNonWebGLFallback()
+            ) : (
+              <div ref={threeMountRef} className="h-[330px] w-full" />
+            )
           ) : (
             <canvas ref={canvasRef} className="h-auto w-full max-w-[640px]" />
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 bg-slate-950/60 px-4 py-2.5 text-xs text-slate-300">
+        <div className="space-y-2 border-t border-slate-800/80 bg-slate-950/60 px-4 py-3 text-xs text-slate-300">
           {variant === 'limits' && (
             <MathTex
               tex={
@@ -491,10 +629,45 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
             />
           )}
           {variant === 'derivatives' && (
-            <MathTex tex={`f'(${x0.toFixed(1)}) = ${tangentSlope.toFixed(2)} \\qquad (\\Delta x = ${dx.toFixed(2)})`} />
+            <MathTex
+              tex={`f'(${x0.toFixed(1)}) = ${tangentSlope.toFixed(2)} \\qquad (\\Delta x = ${dx.toFixed(2)})`}
+            />
           )}
-          {variant === 'integrals' && (
-            <MathTex tex={`\\int_0^2 (${curve.tex.replace('f(x)=', '')})\\,dx \\approx ${riemannApprox.toFixed(3)}`} />
+          {variant === 'integrals' && !show3DRev && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <MathTex
+                tex={`\\int_0^2 (${curve.integrandExpr})\\,dx = ${curve.exactSignedAreaTex} \\approx ${curve.exactSignedArea.toFixed(3)}`}
+              />
+              <span className="font-mono text-[11px] text-slate-400">
+                {method.toUpperCase()} ({rects} rects): {riemannApprox.toFixed(3)} square units
+              </span>
+            </div>
+          )}
+          {variant === 'integrals' && show3DRev && (
+            <div className="space-y-2" data-testid="rev-volume-readout">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <MathTex
+                  tex={`V(${revAngle}^\\circ) = \\frac{${revAngle}}{360}\\cdot\\pi\\int_0^2 [${curve.integrandExpr}]^2\\,dx = ${sweptVol.symbolicTex} \\approx ${sweptVol.decimalText}`}
+                />
+                <span className="font-mono text-[11px] font-semibold text-pink-200">
+                  {sweptVol.symbolicText} ≈ {sweptVol.decimalText} cubic units (n={rects} disk approx: {diskApprox.toFixed(3)} cubic units)
+                </span>
+              </div>
+              <div
+                data-testid="signed-vs-volume-note"
+                className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 text-[11px] leading-relaxed text-slate-300"
+              >
+                <strong className="text-amber-300">Signed Net Area vs. Nonnegative Volume:</strong>{' '}
+                2D signed net area over [0, 2] is{' '}
+                <strong className="font-mono text-sky-300">
+                  {curve.exactSignedAreaText} square units
+                </strong>{' '}
+                (regions below the x-axis subtract, so <span className="font-mono">x³ - 3x</span> has negative net area{' '}
+                <span className="font-mono">-2</span>). Revolving around the x-axis squares the radius{' '}
+                <span className="font-mono">[f(x)]² ≥ 0</span>, so swept 3D volume is always{' '}
+                <strong className="text-pink-200">nonnegative ({sweptVol.decimalText} cubic units)</strong>.
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -506,11 +679,13 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
             <>
               <div className="grid grid-cols-2 gap-2">
                 <button
+                  type="button"
+                  aria-pressed={limitMode === 'hole'}
                   onClick={() => {
                     soundEngine.playClick();
                     setLimitMode('hole');
                   }}
-                  className={`rounded-xl border px-3 py-2 text-xs font-bold ${
+                  className={`rounded-xl border px-3 py-2 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                     limitMode === 'hole'
                       ? 'border-sky-400 bg-sky-500/20 text-white'
                       : 'border-slate-800 bg-slate-900 text-slate-300'
@@ -519,11 +694,13 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
                   Removable Hole
                 </button>
                 <button
+                  type="button"
+                  aria-pressed={limitMode === 'jump'}
                   onClick={() => {
                     soundEngine.playClick();
                     setLimitMode('jump');
                   }}
-                  className={`rounded-xl border px-3 py-2 text-xs font-bold ${
+                  className={`rounded-xl border px-3 py-2 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                     limitMode === 'jump'
                       ? 'border-pink-400 bg-pink-500/20 text-white'
                       : 'border-slate-800 bg-slate-900 text-slate-300'
@@ -532,12 +709,13 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
                   Step Jump
                 </button>
               </div>
-              <label className="block space-y-1 text-xs">
+              <label htmlFor="limit-zoom" className="block space-y-1 text-xs">
                 <div className="flex justify-between font-semibold text-slate-200">
                   <span>Microscope Zoom</span>
                   <span className="font-mono text-sky-300">{zoom}×</span>
                 </div>
                 <input
+                  id="limit-zoom"
                   type="range"
                   min={1}
                   max={50}
@@ -547,12 +725,13 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
                   className="w-full"
                 />
               </label>
-              <label className="block space-y-1 text-xs">
+              <label htmlFor="limit-delta" className="block space-y-1 text-xs">
                 <div className="flex justify-between font-semibold text-slate-200">
                   <span>Probe Offset (δ from 2)</span>
                   <span className="font-mono text-amber-300">{delta.toFixed(2)}</span>
                 </div>
                 <input
+                  id="limit-delta"
                   type="range"
                   min={0.02}
                   max={1.2}
@@ -566,34 +745,42 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
           )}
 
           {variant !== 'limits' && (
-            <div className="grid grid-cols-3 gap-2">
-              {(['quad', 'cubic', 'sine'] as CurveId[]).map((cid) => (
-                <button
-                  key={cid}
-                  onClick={() => {
-                    soundEngine.playClick();
-                    setCurveId(cid);
-                  }}
-                  className={`rounded-xl border px-2 py-2 text-xs font-bold ${
-                    curveId === cid
-                      ? 'border-sky-400 bg-sky-500/20 text-white'
-                      : 'border-slate-800 bg-slate-900 text-slate-300'
-                  }`}
-                >
-                  {CURVES[cid].label}
-                </button>
-              ))}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                Select Curve
+              </div>
+              <div className="grid grid-cols-3 gap-2" role="group" aria-label="Select Curve">
+                {(['quad', 'cubic', 'sine'] as IntegralCurveId[]).map((cid) => (
+                  <button
+                    key={cid}
+                    type="button"
+                    aria-pressed={curveId === cid}
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setCurveId(cid);
+                    }}
+                    className={`rounded-xl border px-2 py-2 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                      curveId === cid
+                        ? 'border-sky-400 bg-sky-500/20 text-white'
+                        : 'border-slate-800 bg-slate-900 text-slate-300'
+                    }`}
+                  >
+                    {INTEGRAL_CURVES[cid].label}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
           {variant === 'derivatives' && (
             <>
-              <label className="block space-y-1 text-xs">
+              <label htmlFor="deriv-x0" className="block space-y-1 text-xs">
                 <div className="flex justify-between font-semibold text-slate-200">
                   <span>Anchor Point (x₀)</span>
                   <span className="font-mono text-amber-300">{x0.toFixed(2)}</span>
                 </div>
                 <input
+                  id="deriv-x0"
                   type="range"
                   min={-2}
                   max={2}
@@ -603,12 +790,13 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
                   className="w-full"
                 />
               </label>
-              <label className="block space-y-1 text-xs">
+              <label htmlFor="deriv-dx" className="block space-y-1 text-xs">
                 <div className="flex justify-between font-semibold text-slate-200">
                   <span>Secant Step (Δx → 0)</span>
                   <span className="font-mono text-pink-300">{dx.toFixed(2)}</span>
                 </div>
                 <input
+                  id="deriv-dx"
                   type="range"
                   min={0.01}
                   max={1.8}
@@ -623,45 +811,58 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
 
           {variant === 'integrals' && (
             <>
-              <div className="grid grid-cols-3 gap-2">
-                {(['left', 'mid', 'right'] as const).map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => {
-                      soundEngine.playClick();
-                      setMethod(m);
-                    }}
-                    className={`rounded-xl border px-2 py-1.5 text-xs font-bold capitalize ${
-                      method === m
-                        ? 'border-amber-400 bg-amber-400/20 text-amber-200'
-                        : 'border-slate-800 bg-slate-900 text-slate-400'
-                    }`}
-                  >
-                    {m}
-                  </button>
-                ))}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                  Riemann Sample Method
+                </div>
+                <div className="grid grid-cols-3 gap-2" role="group" aria-label="Riemann Sample Method">
+                  {(['left', 'mid', 'right'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={method === m}
+                      onClick={() => {
+                        soundEngine.playClick();
+                        setMethod(m);
+                      }}
+                      className={`rounded-xl border px-2 py-1.5 text-xs font-bold capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                        method === m
+                          ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                          : 'border-slate-800 bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <label className="block space-y-1 text-xs">
+
+              <label htmlFor="riemann-rects" className="block space-y-1 text-xs">
                 <div className="flex justify-between font-semibold text-slate-200">
                   <span>Riemann Rectangles (n)</span>
                   <span className="font-mono text-pink-300">{rects}</span>
                 </div>
                 <input
+                  id="riemann-rects"
                   type="range"
                   min={2}
                   max={64}
                   step={2}
                   value={rects}
+                  aria-valuetext={`${rects} rectangles`}
                   onChange={(e) => setRects(Number(e.target.value))}
-                  className="w-full"
+                  className="w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 />
               </label>
+
               <button
+                type="button"
+                aria-pressed={show3DRev}
                 onClick={() => {
                   soundEngine.playClick();
                   setShow3DRev((v) => !v);
                 }}
-                className={`w-full rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                className={`w-full rounded-xl border px-3 py-2 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                   show3DRev
                     ? 'border-pink-400 bg-pink-500/25 text-white'
                     : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-pink-400/50'
@@ -669,22 +870,47 @@ export const CalculusLab3D: React.FC<LabComponentProps> = ({
               >
                 {show3DRev ? '← Back to 2D Riemann Bars' : '3D Solid of Revolution Mode →'}
               </button>
+
               {show3DRev && (
-                <label className="block space-y-1 text-xs">
-                  <div className="flex justify-between font-semibold text-slate-200">
-                    <span>Revolution Sweep Angle</span>
-                    <span className="font-mono text-pink-300">{revAngle}°</span>
+                <div className="space-y-3 rounded-xl border border-pink-400/25 bg-pink-500/5 p-3">
+                  <label htmlFor="rev-sweep-angle" className="block space-y-1 text-xs">
+                    <div className="flex justify-between font-semibold text-slate-200">
+                      <span>Revolution Sweep Angle</span>
+                      <span className="font-mono text-pink-300">{revAngle}°</span>
+                    </div>
+                    <input
+                      id="rev-sweep-angle"
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={15}
+                      value={revAngle}
+                      aria-valuetext={`${revAngle} degrees`}
+                      onChange={(e) => setRevAngle(Number(e.target.value))}
+                      className="w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                    />
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Sweep angle presets">
+                    {[0, 180, 360].map((degPreset) => (
+                      <button
+                        key={degPreset}
+                        type="button"
+                        aria-pressed={revAngle === degPreset}
+                        onClick={() => {
+                          soundEngine.playClick();
+                          setRevAngle(degPreset);
+                        }}
+                        className={`rounded-lg border py-1.5 font-mono text-[11px] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                          revAngle === degPreset
+                            ? 'border-pink-400 bg-pink-500/25 text-white'
+                            : 'border-slate-700 bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        {degPreset}°
+                      </button>
+                    ))}
                   </div>
-                  <input
-                    type="range"
-                    min={30}
-                    max={360}
-                    step={15}
-                    value={revAngle}
-                    onChange={(e) => setRevAngle(Number(e.target.value))}
-                    className="w-full"
-                  />
-                </label>
+                </div>
               )}
             </>
           )}

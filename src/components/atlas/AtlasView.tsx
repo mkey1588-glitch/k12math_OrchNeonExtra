@@ -21,6 +21,7 @@ import { useGameStore } from '../../state/gameStore';
 import { MathStrand, RealmId } from '../../types/curriculum';
 import { Orrery3DCanvas } from './Orrery3DCanvas';
 import { DependencyMap2D } from './DependencyMap2D';
+import { EvidenceBadge } from '../common/EvidenceBadge';
 import { soundEngine } from '../../audio/soundEngine';
 
 interface AtlasViewProps {
@@ -38,7 +39,7 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
   onSelectConcept,
   onOpenStudio,
 }) => {
-  const { starsByConcept, isNodeUnlocked, isPrereqReady } = useGameStore();
+  const { starsByConcept, isNodeUnlocked, isPrereqReady, getConceptRecord } = useGameStore();
   const [focusRealm, setFocusRealm] = useState<RealmId | 'all'>(initialRealm);
   const [strandFilter, setStrandFilter] = useState<MathStrand | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -47,7 +48,8 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
   const selected = CONCEPT_MAP[selectedId] ?? ALL_CONCEPTS[0];
   const realm = REALMS[selected.realmId];
   const stage = COGNITIVE_STAGES[selected.stageId];
-  const stars = starsByConcept[selected.id] ?? 0;
+  const selectedRecord = getConceptRecord(selected.id);
+  const stars = Math.max(starsByConcept[selected.id] ?? 0, selectedRecord.practiceStars);
   const unlocked = isNodeUnlocked(selected.id);
   const prereqReady = isPrereqReady(selected.id);
   const downstreamIds = LEADS_TO_MAP[selected.id] ?? [];
@@ -153,6 +155,7 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
+                aria-label="Search concepts"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Find concept (e.g. Conics, Pi)..."
@@ -161,6 +164,7 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
               {searchQuery && (
                 <button
                   onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
                   className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-white"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -168,7 +172,7 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
               )}
 
               {searchResults.length > 0 && (
-                <div className="glass-panel absolute right-0 z-30 mt-1.5 w-72 rounded-xl p-1.5 shadow-2xl">
+                <div className="glass-panel absolute left-0 z-50 mt-1.5 w-[min(18rem,calc(100vw-2rem))] rounded-xl p-1.5 shadow-2xl sm:left-auto sm:right-0 sm:w-72">
                   {searchResults.map((res) => (
                     <button
                       key={res.id}
@@ -249,25 +253,33 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
               <p className="mt-1.5 text-sm leading-relaxed text-slate-300">{selected.tagline}</p>
             </div>
 
-            {/* Cognitive Stage + Mastery Stars */}
-            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2.5">
-              <div>
-                <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                  Cognitive Stage
+            {/* Cognitive Stage + Practice Stars & Evidence */}
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                    Cognitive Stage
+                  </div>
+                  <div className="text-xs font-bold" style={{ color: stage.accentColor }}>
+                    {stage.name} ({stage.grades})
+                  </div>
                 </div>
-                <div className="text-xs font-bold" style={{ color: stage.accentColor }}>
-                  {stage.name} ({stage.grades})
+                <div className="flex items-center gap-1" title={`Practice Stars: ${stars} of 3`}>
+                  {[1, 2, 3].map((n) => (
+                    <Star
+                      key={n}
+                      className={`h-4 w-4 ${
+                        n <= stars ? 'fill-amber-400 text-amber-400' : 'text-slate-700'
+                      }`}
+                    />
+                  ))}
                 </div>
               </div>
-              <div className="flex items-center gap-1" title={`${stars} of 3 Mastery Stars`}>
-                {[1, 2, 3].map((n) => (
-                  <Star
-                    key={n}
-                    className={`h-4 w-4 ${
-                      n <= stars ? 'fill-amber-400 text-amber-400' : 'text-slate-700'
-                    }`}
-                  />
-                ))}
+              <div className="flex items-center justify-between border-t border-slate-800/80 pt-2">
+                <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                  Evidence State
+                </span>
+                <EvidenceBadge status={selectedRecord.evidenceStatus} compact showUnattempted />
               </div>
             </div>
 
@@ -376,8 +388,9 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
         {/* Mobile Bottom Compact Bar */}
         <div className="glass-panel fixed right-3 bottom-3 left-3 z-30 flex items-center justify-between gap-3 rounded-2xl p-3 md:hidden">
           <div className="min-w-0">
-            <div className="text-[10px] font-bold uppercase" style={{ color: realm.color }}>
-              {selected.gradeLabel} · {realm.name}
+            <div className="flex items-center gap-2 text-[10px] font-bold uppercase" style={{ color: realm.color }}>
+              <span>{selected.gradeLabel} · {realm.name}</span>
+              <EvidenceBadge status={selectedRecord.evidenceStatus} compact />
             </div>
             <div className="truncate font-display text-sm font-bold text-white">
               {selected.title}
@@ -385,7 +398,7 @@ export const AtlasView: React.FC<AtlasViewProps> = ({
           </div>
           <button
             onClick={() => onOpenStudio(selected.id)}
-            className="shrink-0 rounded-xl bg-amber-400 px-4 py-2 font-display text-xs font-bold text-slate-950"
+            className="shrink-0 rounded-xl bg-amber-400 px-4 py-2 font-display text-xs font-bold text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
           >
             Open Studio →
           </button>
