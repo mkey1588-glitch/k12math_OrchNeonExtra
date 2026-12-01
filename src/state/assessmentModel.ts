@@ -1,9 +1,11 @@
 import {
   ActiveQuestionAttempt,
   ActiveTrialSession,
+  Challenge,
   CognitiveDepth,
   ConceptProgressRecord,
   EvidenceStatus,
+  NumericMisconceptionRule,
   QuestionAttemptOutcome,
   QuestionEvidenceStatus,
   QuestionHistoryRecord,
@@ -146,6 +148,76 @@ export function evaluateQuestionOutcome(params: {
     solved,
     isTransfer,
     outcome,
+  };
+}
+
+/**
+ * Evaluates a numeric-input or interactive-target submission against its target
+ * and optional misconception rules (e.g., additive scaling vs. multiplicative scaling).
+ */
+export function evaluateNumericOrTargetResponse(
+  challenge: Extract<Challenge, { type: 'numeric-input' | 'interactive-target' }>,
+  rawValue: number | string,
+  options?: { isTransfer?: boolean }
+): {
+  isCorrect: boolean;
+  parsedValue: number;
+  misconceptionKind?: NumericMisconceptionRule['kind'];
+  feedback: string;
+} {
+  const isNumeric = challenge.type === 'numeric-input';
+  const cleaned = typeof rawValue === 'string' ? rawValue.trim().replace(/,/g, '') : String(rawValue);
+  const parsed = typeof rawValue === 'number' ? rawValue : Number(cleaned);
+  const validNumber = cleaned !== '' && Number.isFinite(parsed);
+  const expected = isNumeric ? challenge.answer : challenge.target;
+  const tol = isNumeric ? (challenge.tolerance ?? 0.01) : challenge.tolerance;
+
+  const isCorrect = validNumber && Math.abs(parsed - expected) <= tol;
+  if (isCorrect) {
+    return {
+      isCorrect: true,
+      parsedValue: parsed,
+      feedback: challenge.explanation,
+    };
+  }
+
+  if (validNumber && challenge.misconceptions) {
+    const matched = challenge.misconceptions.find(
+      (rule) => Math.abs(parsed - rule.value) <= (rule.tolerance ?? 0.01)
+    );
+    if (matched) {
+      return {
+        isCorrect: false,
+        parsedValue: parsed,
+        misconceptionKind: matched.kind,
+        feedback: matched.feedback,
+      };
+    }
+  }
+
+  if (challenge.wrongFeedback) {
+    return {
+      isCorrect: false,
+      parsedValue: parsed,
+      feedback: challenge.wrongFeedback,
+    };
+  }
+
+  if (isNumeric) {
+    return {
+      isCorrect: false,
+      parsedValue: parsed,
+      feedback: options?.isTransfer
+        ? 'Not quite! Check your scaling factor and try again.'
+        : 'Not quite! Check your steps or reveal a Hint below.',
+    };
+  }
+
+  const dir = parsed < expected ? 'higher' : 'lower';
+  return {
+    isCorrect: false,
+    parsedValue: parsed,
+    feedback: `Close! Try aiming slightly ${dir} toward the target.`,
   };
 }
 

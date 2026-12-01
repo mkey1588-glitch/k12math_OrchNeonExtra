@@ -92,6 +92,13 @@ export interface ChallengeOption {
   feedback: string;
 }
 
+export interface NumericMisconceptionRule {
+  value: number;
+  tolerance?: number;
+  kind: 'additive-scaling' | 'inverted-ratio' | 'other';
+  feedback: string;
+}
+
 export type InteractiveTargetVisualMode =
   | 'fraction-bar'
   | 'angle-protractor'
@@ -127,6 +134,8 @@ export type Challenge =
       tolerance?: number;
       unit?: string;
       acceptedStrings?: string[];
+      misconceptions?: NumericMisconceptionRule[];
+      wrongFeedback?: string;
       hints: [string, string];
       explanation: string;
     }
@@ -145,6 +154,8 @@ export type Challenge =
       tolerance: number;
       visualMode: InteractiveTargetVisualMode;
       visualContext?: Record<string, number | string>;
+      misconceptions?: NumericMisconceptionRule[];
+      wrongFeedback?: string;
       hints: [string, string];
       explanation: string;
     }

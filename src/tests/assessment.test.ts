@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CONCEPT_MAP } from '../data/curriculumGraph';
 import {
   DEFAULT_PERSISTED_STATE,
   REWARD_POLICY,
@@ -8,6 +9,7 @@ import {
   applySingleQuestionOutcome,
   applyTrialCompletion,
   computePracticeStars,
+  evaluateNumericOrTargetResponse,
   evaluateQuestionOutcome,
   getAttemptKey,
   migratePersistedState,
@@ -587,5 +589,259 @@ describe('P0 Assessment & Progression Model', () => {
     expect(replayed.activeTrialsByConcept['g3-fractions-intro']).toBeUndefined();
     expect(replayed.questionRecords['g3-frac-c1'].seenCount).toBeGreaterThanOrEqual(1);
     expect(replayed.xp).toBe(140);
+  });
+
+  it('scores Grade 6 Ratios numeric and interactive items accurately with additive-scaling feedback', () => {
+    const ratioConcept = CONCEPT_MAP['g6-ratios-rates'];
+    const paintChallenge = ratioConcept.challenges.find((c) => c.id === 'g6-ratio-c2');
+    const blendChallenge = ratioConcept.challenges.find((c) => c.id === 'g6-ratio-c3');
+    const numericTransfer = ratioConcept.transferChallenges?.find(
+      (c) => c.id === 'g6-ratio-transfer-1'
+    );
+    const interactiveTransfer = ratioConcept.transferChallenges?.find(
+      (c) => c.id === 'g6-ratio-transfer-2'
+    );
+    const trailMixTransfer = ratioConcept.transferChallenges?.find(
+      (c) => c.id === 'g6-ratio-transfer-3'
+    );
+
+    expect(paintChallenge?.type).toBe('numeric-input');
+    expect(blendChallenge?.type).toBe('interactive-target');
+    expect(numericTransfer?.type).toBe('numeric-input');
+    expect(interactiveTransfer?.type).toBe('interactive-target');
+    expect(trailMixTransfer?.type).toBe('numeric-input');
+
+    if (
+      paintChallenge?.type !== 'numeric-input' ||
+      blendChallenge?.type !== 'interactive-target' ||
+      numericTransfer?.type !== 'numeric-input' ||
+      interactiveTransfer?.type !== 'interactive-target' ||
+      trailMixTransfer?.type !== 'numeric-input'
+    ) {
+      throw new Error('Expected Grade 6 ratio challenges to exist with numeric/interactive types');
+    }
+
+    // Original 9-cup and 4-scoop responses pass
+    expect(evaluateNumericOrTargetResponse(paintChallenge, '9').isCorrect).toBe(true);
+    expect(evaluateNumericOrTargetResponse(blendChallenge, 4).isCorrect).toBe(true);
+
+    // Additive-scaling answers receive specific multiplicative-vs-additive explanations
+    const paintAdditive = evaluateNumericOrTargetResponse(paintChallenge, '13');
+    expect(paintAdditive.isCorrect).toBe(false);
+    expect(paintAdditive.misconceptionKind).toBe('additive-scaling');
+    expect(paintAdditive.feedback).toMatch(/additive-scaling/i);
+    expect(paintAdditive.feedback).toMatch(/multiply both terms/i);
+
+    const blendAdditive = evaluateNumericOrTargetResponse(blendChallenge, 5);
+    expect(blendAdditive.isCorrect).toBe(false);
+    expect(blendAdditive.misconceptionKind).toBe('additive-scaling');
+    expect(blendAdditive.feedback).toMatch(/additive-scaling/i);
+    expect(blendAdditive.feedback).toMatch(/multiply both terms/i);
+
+    // Fresh 4:7 with 21 tbsp sparkling water requires 12 tbsp berry syrup; additive 18 caught
+    expect(evaluateNumericOrTargetResponse(numericTransfer, '12', { isTransfer: true }).isCorrect).toBe(
+      true
+    );
+    const transfer1Additive = evaluateNumericOrTargetResponse(numericTransfer, '18', {
+      isTransfer: true,
+    });
+    expect(transfer1Additive.isCorrect).toBe(false);
+    expect(transfer1Additive.misconceptionKind).toBe('additive-scaling');
+    expect(transfer1Additive.feedback).toMatch(/multiply both terms/i);
+
+    // Fresh interactive 3:4 with 12 oz mango requires 9 oz lime; additive 11 caught
+    expect(
+      evaluateNumericOrTargetResponse(interactiveTransfer, 9, { isTransfer: true }).isCorrect
+    ).toBe(true);
+    const transfer2Additive = evaluateNumericOrTargetResponse(interactiveTransfer, 11, {
+      isTransfer: true,
+    });
+    expect(transfer2Additive.isCorrect).toBe(false);
+    expect(transfer2Additive.misconceptionKind).toBe('additive-scaling');
+    expect(transfer2Additive.feedback).toMatch(/multiply both terms/i);
+
+    // Backup fresh 5:2 with 10 scoops almonds requires 25 scoops oats; additive 13 caught
+    expect(
+      evaluateNumericOrTargetResponse(trailMixTransfer, '25', { isTransfer: true }).isCorrect
+    ).toBe(true);
+    expect(
+      evaluateNumericOrTargetResponse(trailMixTransfer, '13', { isTransfer: true }).misconceptionKind
+    ).toBe('additive-scaling');
+  });
+
+  it('tracks Grade 6 hint/wrong persistence, used-item transfer control, clean transfer bonus once, and cross-tab idempotency', () => {
+    // 1. Solve c1 cleanly, advance to c2, reveal hint, reload before submitting 9 -> Practice
+    const c1 = applyQuestionSubmission(
+      DEFAULT_PERSISTED_STATE,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-c1',
+        submittedValue: 'Stand B ($3.00 per smoothie vs. $3.50 at Stand A)',
+        isCorrect: true,
+        isTransfer: false,
+        currentIndex: 0,
+      },
+      1000
+    );
+    const atC2 = advanceActiveTrialIndex(c1.nextState, 'g6-ratios-rates', 1, 1050);
+    const hintedC2 = applyHintExposure(
+      atC2,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-c2',
+        hintLevel: 1,
+        currentIndex: 1,
+      },
+      1100
+    );
+    const reloadedAfterHint = migratePersistedState(JSON.parse(JSON.stringify(hintedC2.nextState)));
+    const solvedC2 = applyQuestionSubmission(
+      reloadedAfterHint,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-c2',
+        submittedValue: '9',
+        isCorrect: true,
+        isTransfer: false,
+        currentIndex: 1,
+      },
+      1200
+    );
+    expect(solvedC2.outcome?.hintUsed).toBe(true);
+    expect(solvedC2.outcome?.outcome).toBe('practice');
+
+    // 2. Advance to c3, submit wrong additive answer (5), reload, then correct to 4 -> Practice
+    const atC3 = advanceActiveTrialIndex(solvedC2.nextState, 'g6-ratios-rates', 2, 1250);
+    const wrongC3 = applyQuestionSubmission(
+      atC3,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-c3',
+        submittedValue: '5',
+        isCorrect: false,
+        isTransfer: false,
+        currentIndex: 2,
+      },
+      1300
+    );
+    const reloadedAfterWrong = migratePersistedState(JSON.parse(JSON.stringify(wrongC3.nextState)));
+    const solvedC3 = applyQuestionSubmission(
+      reloadedAfterWrong,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-c3',
+        submittedValue: '4',
+        isCorrect: true,
+        isTransfer: false,
+        currentIndex: 2,
+      },
+      1400
+    );
+    expect(solvedC3.outcome?.firstSubmissionCorrect).toBe(false);
+    expect(solvedC3.outcome?.wrongSubmissions).toBe(1);
+    expect(solvedC3.outcome?.outcome).toBe('practice');
+
+    const trialOutcomes = Object.values(
+      solvedC3.nextState.activeTrialsByConcept['g6-ratios-rates'].outcomes
+    );
+    const completed = applyTrialCompletion(
+      solvedC3.nextState,
+      'g6-ratios-rates',
+      trialOutcomes,
+      1500,
+      {
+        questionAlreadyRecorded: true,
+        trialAttemptId: solvedC3.nextState.activeTrialsByConcept['g6-ratios-rates'].attemptId,
+      }
+    );
+    expect(completed.summary.qualifiedForIndependent).toBe(false);
+    expect(completed.nextState.conceptRecords['g6-ratios-rates'].evidenceStatus).toBe('practice');
+    const xpAfterPractice = completed.nextState.xp;
+
+    // 3. Used-item control on interactive transfer (g6-ratio-transfer-2): wrong 11 -> reload -> correct 9 stays Practice (0 XP)
+    const wrongInteractiveTransfer = applyQuestionSubmission(
+      completed.nextState,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-transfer-2',
+        submittedValue: '11',
+        isCorrect: false,
+        isTransfer: true,
+        currentIndex: 2,
+      },
+      1600
+    );
+    const reloadedTransfer = migratePersistedState(
+      JSON.parse(JSON.stringify(wrongInteractiveTransfer.nextState))
+    );
+    const correctedInteractiveTransfer = applyQuestionSubmission(
+      reloadedTransfer,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-transfer-2',
+        submittedValue: '9',
+        isCorrect: true,
+        isTransfer: true,
+        currentIndex: 2,
+      },
+      1700
+    );
+    expect(correctedInteractiveTransfer.outcome?.outcome).toBe('practice');
+    expect(correctedInteractiveTransfer.xpAwarded).toBe(0);
+    expect(correctedInteractiveTransfer.newlyIndependent).toBe(false);
+    expect(correctedInteractiveTransfer.nextState.xp).toBe(xpAfterPractice);
+    expect(correctedInteractiveTransfer.nextState.conceptRecords['g6-ratios-rates'].evidenceStatus).toBe(
+      'practice'
+    );
+
+    // 4. Fresh numeric transfer (g6-ratio-transfer-1: 4:7 with 21 -> 12) submitted concurrently in two tabs awards +60 XP ONCE
+    const tab1Fresh = applyQuestionSubmission(
+      correctedInteractiveTransfer.nextState,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-transfer-1',
+        submittedValue: '12',
+        isCorrect: true,
+        isTransfer: true,
+        currentIndex: 2,
+      },
+      1800
+    );
+    const tab2Fresh = applyQuestionSubmission(
+      correctedInteractiveTransfer.nextState,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-transfer-1',
+        submittedValue: '12',
+        isCorrect: true,
+        isTransfer: true,
+        currentIndex: 2,
+      },
+      1805
+    );
+    expect(tab1Fresh.outcome?.outcome).toBe('independent');
+    expect(tab1Fresh.xpAwarded).toBe(REWARD_POLICY.INDEPENDENT_EVIDENCE_XP);
+
+    const mergedTwoTabs = reconcileCrossTabState(tab1Fresh.nextState, tab2Fresh.nextState);
+    expect(mergedTwoTabs.xp).toBe(xpAfterPractice + REWARD_POLICY.INDEPENDENT_EVIDENCE_XP);
+    expect(mergedTwoTabs.conceptRecords['g6-ratios-rates'].evidenceStatus).toBe('independent');
+    expect(mergedTwoTabs.conceptRecords['g6-ratios-rates'].independentBonusAwarded).toBe(true);
+
+    // 5. Solving another fresh transfer (g6-ratio-transfer-3) afterwards yields 0 extra independent bonus
+    const secondFresh = applyQuestionSubmission(
+      mergedTwoTabs,
+      {
+        conceptId: 'g6-ratios-rates',
+        challengeId: 'g6-ratio-transfer-3',
+        submittedValue: '25',
+        isCorrect: true,
+        isTransfer: true,
+        currentIndex: 2,
+      },
+      1900
+    );
+    expect(secondFresh.xpAwarded).toBe(0);
+    expect(secondFresh.newlyIndependent).toBe(false);
+    expect(secondFresh.nextState.xp).toBe(xpAfterPractice + REWARD_POLICY.INDEPENDENT_EVIDENCE_XP);
   });
 });

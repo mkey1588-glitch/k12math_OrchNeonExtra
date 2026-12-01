@@ -151,11 +151,27 @@ export const CONCEPTS_67: ConceptNode[] = [
         mathTex: '3 : 5 = ? : 15',
         answer: 9,
         unit: 'cups',
+        misconceptions: [
+          {
+            value: 13,
+            kind: 'additive-scaling',
+            feedback:
+              'Additive-scaling trap! Yellow increased by +10 cups (from 5 to 15), so adding +10 to 3 gives 13, which changes the ratio to 13:15 instead of 3:5. Multiply both terms of 3:5 by the same factor (15 ÷ 5 = 3) to keep the exact same shade.',
+          },
+          {
+            value: 25,
+            kind: 'inverted-ratio',
+            feedback:
+              'Check which paint is given: 15 cups is yellow (the 5-part side), not blue. Scale 5 → 15 by ×3, then multiply 3 cups of blue by 3.',
+          },
+        ],
+        wrongFeedback:
+          'Not quite! Equivalent ratios multiply both terms by the same factor—not by adding a fixed amount. Find the scale factor from 5 cups to 15 cups (×3) and multiply 3 cups of blue by that same factor.',
         hints: [
           'How did 5 yellow scale up to 15 yellow? (× 3)',
           'Multiply 3 blue by that same scale factor of 3!',
         ],
-        explanation: '5 × 3 = 15, so 3 × 3 = 9 cups of blue paint.',
+        explanation: '5 × 3 = 15 cups of yellow paint, so multiplying both terms of 3:5 by 3 gives 3 × 3 = 9 cups of blue paint.',
       },
       {
         id: 'g6-ratio-c3',
@@ -163,6 +179,7 @@ export const CONCEPTS_67: ConceptNode[] = [
         title: 'Match the 2:3 Blend',
         prompt: 'You poured 6 scoops of Amber. Set Cyan scoops so the ratio Cyan : Amber equals 2 : 3!',
         sliderLabel: 'Cyan Scoops',
+        unit: 'scoops',
         min: 1,
         max: 12,
         step: 1,
@@ -170,12 +187,129 @@ export const CONCEPTS_67: ConceptNode[] = [
         target: 4,
         tolerance: 0,
         visualMode: 'ratio-mixer',
-        visualContext: { amber: 6 },
+        visualContext: {
+          amber: 6,
+          secondAmount: 6,
+          firstLabel: 'Cyan',
+          secondLabel: 'Amber',
+          targetRatio: '2 : 3',
+        },
+        misconceptions: [
+          {
+            value: 5,
+            kind: 'additive-scaling',
+            feedback:
+              'Additive-scaling trap! Amber increased by +3 scoops (from 3 to 6), so adding +3 to 2 gives 5 scoops (a 5:6 blend, not 2:3). Multiply both terms of 2:3 by the same factor (6 ÷ 3 = 2) instead of adding.',
+          },
+        ],
+        wrongFeedback:
+          'Not quite! Avoid adding the same amount to both colors. Multiply both terms of 2:3 by the same scale factor (6 ÷ 3 = 2) to match 6 scoops of Amber.',
         hints: [
           '3 Amber scaled up to 6 Amber (× 2).',
           'Double the 2 Cyan scoops!',
         ],
         explanation: '2:3 scaled by ×2 is 4:6, giving 4 scoops of Cyan.',
+      },
+    ],
+    transferChallenges: [
+      {
+        id: 'g6-ratio-transfer-1',
+        type: 'numeric-input',
+        title: 'Fresh Transfer: Berry Syrup Fizz',
+        prompt:
+          'A berry fizz recipe mixes 4 tablespoons of berry syrup with 7 tablespoons of sparkling water. If you pour 21 tablespoons of sparkling water, how many tablespoons of berry syrup keep the exact same flavor ratio?',
+        mathTex: '4 : 7 = ? : 21',
+        answer: 12,
+        unit: 'tablespoons',
+        misconceptions: [
+          {
+            value: 18,
+            kind: 'additive-scaling',
+            feedback:
+              'Additive-scaling trap! Sparkling water increased by +14 tablespoons (from 7 to 21), so adding +14 to 4 gives 18 (18:21 ≠ 4:7). Multiply both terms of 4:7 by the same factor (21 ÷ 7 = 3) instead of adding.',
+          },
+          {
+            value: 28,
+            kind: 'other',
+            feedback:
+              'Check your multiplier: 7 × 3 = 21 (not ×7). Multiply both terms of 4:7 by 3.',
+          },
+        ],
+        wrongFeedback:
+          'Not quite! Do not add the same difference to both ingredients. Find the factor that multiplies 7 tablespoons up to 21 tablespoons (×3), then multiply 4 tablespoons of berry syrup by that same factor.',
+        hints: [
+          'Find the multiplier from 7 tablespoons to 21 tablespoons (21 ÷ 7 = 3).',
+          'Multiply 4 tablespoons of berry syrup by 3.',
+        ],
+        explanation:
+          '7 × 3 = 21 tablespoons of sparkling water, so multiplying both terms of 4:7 by 3 gives 4 × 3 = 12 tablespoons of berry syrup.',
+      },
+      {
+        id: 'g6-ratio-transfer-2',
+        type: 'interactive-target',
+        title: 'Fresh Transfer: Match the 3:4 Citrus Punch',
+        prompt:
+          'You poured 12 ounces of mango nectar into a pitcher. Set the lime juice ounces so the ratio Lime : Mango equals 3 : 4!',
+        sliderLabel: 'Lime Juice',
+        unit: 'oz',
+        min: 1,
+        max: 16,
+        step: 1,
+        initial: 1,
+        target: 9,
+        tolerance: 0,
+        visualMode: 'ratio-mixer',
+        visualContext: {
+          amber: 12,
+          secondAmount: 12,
+          firstLabel: 'Lime',
+          secondLabel: 'Mango',
+          firstColorRgb: '132,204,22',
+          secondColorRgb: '251,146,60',
+          targetRatio: '3 : 4',
+        },
+        misconceptions: [
+          {
+            value: 11,
+            kind: 'additive-scaling',
+            feedback:
+              'Additive-scaling trap! Mango nectar rose by +8 oz (from 4 to 12), so adding +8 to 3 gives 11 oz (11:12 ≠ 3:4). Multiply both terms of 3:4 by the same scale factor (12 ÷ 4 = 3) instead of adding.',
+          },
+        ],
+        wrongFeedback:
+          'Not quite! Equivalent ratios scale by multiplication, not addition. Find the scale factor from 4 oz to 12 oz (×3), then multiply 3 oz of lime juice by that same factor.',
+        hints: [
+          '4 oz of mango scaled up to 12 oz (× 3).',
+          'Multiply 3 oz of lime juice by 3.',
+        ],
+        explanation:
+          '4 × 3 = 12 oz of mango nectar, so multiplying both terms of 3:4 by 3 gives 3 × 3 = 9 oz of lime juice.',
+      },
+      {
+        id: 'g6-ratio-transfer-3',
+        type: 'numeric-input',
+        title: 'Fresh Transfer: Trail Mix Batch',
+        prompt:
+          'A trail mix recipe pairs 5 scoops of oats with 2 scoops of almonds. If you use 10 scoops of almonds, how many scoops of oats preserve the 5:2 ratio?',
+        mathTex: '5 : 2 = ? : 10',
+        answer: 25,
+        unit: 'scoops',
+        misconceptions: [
+          {
+            value: 13,
+            kind: 'additive-scaling',
+            feedback:
+              'Additive-scaling trap! Almonds increased by +8 scoops (from 2 to 10), so adding +8 to 5 gives 13 (13:10 ≠ 5:2). Multiply both terms of 5:2 by the same scale factor (10 ÷ 2 = 5) instead of adding.',
+          },
+        ],
+        wrongFeedback:
+          'Not quite! Scale both terms of 5:2 by the same multiplier (10 ÷ 2 = 5) rather than adding +8 to both sides.',
+        hints: [
+          'Find the multiplier from 2 scoops to 10 scoops (10 ÷ 2 = 5).',
+          'Multiply 5 scoops of oats by 5.',
+        ],
+        explanation:
+          '2 × 5 = 10 scoops of almonds, so multiplying both terms of 5:2 by 5 gives 5 × 5 = 25 scoops of oats.',
       },
     ],
     mapCoord: { col: 8, row: 0 },

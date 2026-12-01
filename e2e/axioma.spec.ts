@@ -8,6 +8,16 @@ async function openFractionsTrial(page: Page) {
   await page.getByRole('tab', { name: /Trial Arena/i }).click();
 }
 
+async function openRatiosTrial(page: Page, mobile = false) {
+  await page.getByRole('button', { name: /Pattern Navigators/i }).click();
+  await page.getByLabel('Search concepts').fill('Ratios & Unit Rates');
+  await page.getByRole('button', { name: /Ratios & Unit Rates/i }).first().click();
+  await page
+    .getByRole('button', { name: mobile ? /Open Studio/i : /Enter Concept Studio/i })
+    .click();
+  await page.getByRole('tab', { name: /Trial Arena/i }).click();
+}
+
 test.describe('AXIOMA P0 & P1 End-to-End Verification', () => {
   test('P0: hinted/corrected trial records Practice, replay gives 0 XP, fresh unhinted transfer verifies Independent Evidence across reload', async ({
     page,
@@ -497,6 +507,318 @@ test.describe('AXIOMA P0 & P1 End-to-End Verification', () => {
       'data-status',
       'independent'
     );
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Grade 6 Ratios: original 9-cup & 4-scoop pass, additive-scaling feedback, hint->leave & wrong->reload persist Practice, fresh 4:7->12 & two-tab idempotency', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const page1 = await context.newPage();
+    const pageErrors: string[] = [];
+    page1.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page1.goto('/');
+    await page1.evaluate(() => localStorage.clear());
+    await page1.reload();
+
+    await openRatiosTrial(page1);
+
+    // Challenge 1: Best Smoothie Deal (clean)
+    await page1.getByRole('button', { name: /Stand B \(\$3\.00/i }).click();
+    await expect(page1.getByTestId('question-outcome-tag')).toContainText('First-try unaided');
+    await page1.getByRole('button', { name: /Next Challenge/i }).click();
+
+    // Challenge 2: Scale the Paint Batch (3:5, yellow=15 -> 9 cups)
+    // Open hint, leave to Stories & Approaches, then return before submission
+    await expect(page1.getByRole('heading', { name: /Scale the Paint Batch/i })).toBeVisible();
+    await page1.getByRole('button', { name: /Need a Hint\? \(Visual Clue\)/i }).click();
+    await expect(page1.getByText(/Hint 1:/i)).toBeVisible();
+
+    await page1.getByRole('tab', { name: /Stories & Approaches/i }).click();
+    await expect(page1.getByRole('heading', { name: /The Harbor Paint Mixer/i })).toBeVisible();
+    await page1.getByRole('tab', { name: /Trial Arena/i }).click();
+
+    await expect(page1.getByTestId('attempt-status-pill')).toContainText('Hint Used');
+    await expect(page1.getByText(/Hint 1:/i)).toBeVisible();
+
+    // Additive-scaling wrong answer (13) receives specific explanation & persists across reload
+    await page1.getByLabel(/Numeric answer/i).fill('13');
+    await page1.getByRole('button', { name: /Check Answer/i }).click();
+    await expect(page1.getByText(/Additive-scaling trap/i)).toBeVisible();
+    await expect(page1.getByText(/Multiply both terms of 3:5 by the same factor/i)).toBeVisible();
+    await expect(page1.getByTestId('attempt-practice-notice')).toBeVisible();
+
+    await page1.reload();
+    await openRatiosTrial(page1);
+    await expect(page1.getByRole('heading', { name: /Scale the Paint Batch/i })).toBeVisible();
+    await expect(page1.getByTestId('attempt-status-pill')).toContainText('Hint Used');
+
+    // Original 9-cup answer passes and counts as Practice (not First-try unaided)
+    await page1.getByLabel(/Numeric answer/i).fill('9');
+    await page1.getByRole('button', { name: /Check Answer/i }).click();
+    await expect(page1.getByTestId('question-outcome-tag')).toContainText('Recorded as Practice');
+    await expect(page1.getByTestId('question-outcome-tag')).not.toContainText('First-try unaided');
+    await page1.getByRole('button', { name: /Next Challenge/i }).click();
+
+    // Challenge 3: Match the 2:3 Blend (6 Amber -> 4 Cyan)
+    // Additive-scaling wrong answer (5) followed by reload remains assisted/Practice
+    await expect(page1.getByRole('heading', { name: /Match the 2:3 Blend/i })).toBeVisible();
+    await page1.getByRole('slider', { name: /Cyan Scoops/i }).fill('5');
+    await page1.getByRole('button', { name: /Lock In Setting/i }).click();
+    await expect(page1.getByText(/Additive-scaling trap/i)).toBeVisible();
+    await expect(page1.getByText(/Multiply both terms of 2:3 by the same factor/i)).toBeVisible();
+
+    await page1.reload();
+    await openRatiosTrial(page1);
+    await expect(page1.getByRole('heading', { name: /Match the 2:3 Blend/i })).toBeVisible();
+    await expect(page1.getByTestId('attempt-status-pill')).toContainText('Prior Attempt Recorded');
+
+    // Original 4-scoop answer passes as Practice
+    await page1.getByRole('slider', { name: /Cyan Scoops/i }).fill('4');
+    await page1.getByRole('button', { name: /Lock In Setting/i }).click();
+    await expect(page1.getByTestId('question-outcome-tag')).toContainText('Recorded as Practice');
+    await page1.getByRole('button', { name: /Finish Trial/i }).click();
+
+    await expect(page1.getByTestId('trial-summary-heading')).toContainText(
+      'Practice Complete: Ratios & Unit Rates'
+    );
+    await expect(page1.getByText('Practice Stars: 2 / 3')).toBeVisible();
+    await expect(page1.getByTestId('evidence-badge').first()).toHaveAttribute('data-status', 'practice');
+    await expect(page1.locator('header')).toContainText('140 XP');
+
+    // Replay trial identically -> +0 XP, no Independent bonus
+    await page1.getByRole('button', { name: /Replay Practice Trial/i }).click();
+    await page1.getByRole('button', { name: /Stand B \(\$3\.00/i }).click();
+    await page1.getByRole('button', { name: /Next Challenge/i }).click();
+    await page1.getByRole('button', { name: /Need a Hint/i }).click();
+    await page1.getByLabel(/Numeric answer/i).fill('9');
+    await page1.getByRole('button', { name: /Check Answer/i }).click();
+    await page1.getByRole('button', { name: /Next Challenge/i }).click();
+    await page1.getByRole('slider', { name: /Cyan Scoops/i }).fill('4');
+    await page1.getByRole('button', { name: /Lock In Setting/i }).click();
+    await page1.getByRole('button', { name: /Finish Trial/i }).click();
+    await expect(page1.getByTestId('trial-xp-earned')).toContainText('+0 XP');
+    await expect(page1.locator('header')).toContainText('140 XP');
+
+    // Open fresh numeric transfer (4:7 with 21 tbsp -> 12 tbsp) in TWO browser tabs and submit concurrently
+    const page2 = await context.newPage();
+    await page2.goto('/');
+    await openRatiosTrial(page2);
+
+    await page1.getByTestId('fresh-transfer-g6-ratio-transfer-1').click();
+    await page2.getByTestId('fresh-transfer-g6-ratio-transfer-1').click();
+
+    await page1.getByLabel(/Numeric answer/i).fill('12');
+    await page2.getByLabel(/Numeric answer/i).fill('12');
+
+    await Promise.all([
+      page1.getByRole('button', { name: /Check Answer/i }).click(),
+      page2.getByRole('button', { name: /Check Answer/i }).click(),
+    ]);
+
+    // +60 XP bonus awarded ONCE (140 + 60 = 200 XP), never doubled across two tabs or reload
+    await expect(page1.locator('header')).toContainText('200 XP');
+    await page1.reload();
+    await expect(page1.locator('header')).toContainText('200 XP');
+    await openRatiosTrial(page1);
+    await expect(page1.getByTestId('evidence-badge').first()).toHaveAttribute(
+      'data-status',
+      'independent'
+    );
+
+    expect(pageErrors).toEqual([]);
+    await context.close();
+  });
+
+  test('Grade 6 Ratios: interactive fresh transfer 3:4->9, used-item control, reading-without-hint control, and legacy save migration', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // A. Used-item control on interactive transfer (3:4 with 12 oz Mango -> 9 oz Lime; additive trap 11)
+    await page.goto('/');
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+
+    await openRatiosTrial(page);
+    await page.getByRole('button', { name: /Need a Hint/i }).click();
+    await page.getByRole('button', { name: /Stand B \(\$3\.00/i }).click();
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByLabel(/Numeric answer/i).fill('9');
+    await page.getByRole('button', { name: /Check Answer/i }).click();
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByRole('slider', { name: /Cyan Scoops/i }).fill('4');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+    await page.getByRole('button', { name: /Finish Trial/i }).click();
+    await expect(page.locator('header')).toContainText('140 XP');
+
+    // Open interactive transfer, fail with additive scaling (11), reload, verify marked Used (Practice Only)
+    await page.getByTestId('fresh-transfer-g6-ratio-transfer-2').click();
+    await page.getByRole('slider', { name: /Lime Juice \(oz\)/i }).fill('11');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+    await expect(page.getByText(/Additive-scaling trap/i)).toBeVisible();
+    await expect(page.getByTestId('attempt-practice-notice')).toBeVisible();
+
+    await page.reload();
+    await openRatiosTrial(page);
+    await expect(page.getByTestId('fresh-transfer-g6-ratio-transfer-2')).toHaveCount(0);
+    await expect(page.getByTestId('used-transfer-g6-ratio-transfer-2')).toBeVisible();
+
+    // Reopen used interactive transfer and submit 9 -> stays Practice with 0 extra XP
+    await page.getByTestId('used-transfer-g6-ratio-transfer-2').click();
+    await expect(page.getByTestId('attempt-status-pill')).toContainText('Prior Attempt Recorded');
+    await page.getByRole('slider', { name: /Lime Juice \(oz\)/i }).fill('9');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+    await expect(page.getByTestId('transfer-outcome-tag')).toContainText('Recorded as Practice');
+    await expect(page.locator('header')).toContainText('140 XP');
+    await expect(page.getByTestId('evidence-badge').first()).toHaveAttribute('data-status', 'practice');
+
+    // B. Clean interactive transfer verification + reading without submitting preserves eligibility
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await openRatiosTrial(page);
+    await page.getByRole('button', { name: /Need a Hint/i }).click();
+    await page.getByRole('button', { name: /Stand B \(\$3\.00/i }).click();
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByLabel(/Numeric answer/i).fill('9');
+    await page.getByRole('button', { name: /Check Answer/i }).click();
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByRole('slider', { name: /Cyan Scoops/i }).fill('4');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+    await page.getByRole('button', { name: /Finish Trial/i }).click();
+
+    // Open fresh interactive transfer, read without submitting, leave, reopen -> still fresh & eligible!
+    await page.getByTestId('fresh-transfer-g6-ratio-transfer-2').click();
+    await expect(page.getByRole('heading', { name: /Match the 3:4 Citrus Punch/i })).toBeVisible();
+    await page.getByRole('button', { name: /Back to Summary/i }).click();
+    await expect(page.getByTestId('fresh-transfer-g6-ratio-transfer-2')).toBeVisible();
+    await page.getByTestId('fresh-transfer-g6-ratio-transfer-2').click();
+    await expect(page.getByTestId('attempt-status-pill')).toHaveCount(0);
+
+    await page.getByRole('slider', { name: /Lime Juice \(oz\)/i }).fill('9');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+    await expect(page.getByTestId('transfer-outcome-tag')).toContainText(
+      'Independent Evidence Verified (+60 XP bonus)'
+    );
+    await expect(page.locator('header')).toContainText('200 XP');
+
+    // C. Reading regular ratio question without revealing hint preserves Independent Mastery eligibility
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await openRatiosTrial(page);
+    await page.getByRole('tab', { name: /Stories & Approaches/i }).click();
+    await page.getByRole('tab', { name: /Trial Arena/i }).click();
+    await expect(page.getByTestId('attempt-status-pill')).toHaveCount(0);
+    await page.getByRole('button', { name: /Stand B \(\$3\.00/i }).click();
+    await expect(page.getByTestId('question-outcome-tag')).toContainText('First-try unaided');
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    // Read Q2 without hint, switch tab, return -> still eligible
+    await page.getByRole('tab', { name: /Stories & Approaches/i }).click();
+    await page.getByRole('tab', { name: /Trial Arena/i }).click();
+    await expect(page.getByTestId('attempt-status-pill')).toHaveCount(0);
+    await page.getByLabel(/Numeric answer/i).fill('9');
+    await expect(page.getByRole('button', { name: /Check Answer/i })).toBeEnabled();
+    await page.getByRole('button', { name: /Check Answer/i }).click();
+    await expect(page.getByTestId('question-outcome-tag')).toContainText('First-try unaided');
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByRole('slider', { name: /Cyan Scoops/i }).fill('4');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+    await expect(page.getByTestId('question-outcome-tag')).toContainText('First-try unaided');
+    await page.getByRole('button', { name: /Finish Trial/i }).click();
+    await expect(page.getByTestId('trial-summary-heading')).toContainText(
+      'Independent Mastery Verified: Ratios & Unit Rates'
+    );
+    await expect(page.locator('header')).toContainText('230 XP');
+
+    // D. Legacy v1 save with g6-ratios-rates preserves XP, stars, and Prior Practice label
+    await page.evaluate(() => {
+      localStorage.setItem(
+        'axioma_save_v1',
+        JSON.stringify({
+          xp: 310,
+          starsByConcept: { 'g6-ratios-rates': 2 },
+          completedQuests: { 'g6-ratio-q1': true },
+          explorerMode: false,
+          muted: false,
+          cognitiveDepth: 'visual',
+        })
+      );
+    });
+    await page.reload();
+    await expect(page.locator('header')).toContainText('310 XP');
+    await page.getByRole('button', { name: /Pattern Navigators/i }).click();
+    await expect(page.getByTestId('evidence-badge').first()).toHaveAttribute(
+      'data-status',
+      'legacy_practice'
+    );
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Grade 6 Ratios at 390x844: finish fresh interactive ratio case with named controls and keyboard without overflow', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+
+    await openRatiosTrial(page, true);
+
+    const checkNoOverflow = async () => {
+      const ok = await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth + 1
+      );
+      expect(ok).toBe(true);
+    };
+
+    await checkNoOverflow();
+
+    // Complete assisted trial so fresh transfer options appear
+    await page.getByRole('button', { name: /Need a Hint/i }).click();
+    await page.getByRole('button', { name: /Stand B \(\$3\.00/i }).click();
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await checkNoOverflow();
+    await page.getByLabel(/Numeric answer/i).fill('9');
+    await page.getByRole('button', { name: /Check Answer/i }).click();
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await checkNoOverflow();
+    await page.getByRole('slider', { name: /Cyan Scoops/i }).fill('4');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+    await page.getByRole('button', { name: /Finish Trial/i }).click();
+    await checkNoOverflow();
+
+    // Use named controls + keyboard to open and complete Fresh Interactive: Match the 3:4 Citrus Punch
+    const freshInteractiveBtn = page.getByRole('button', {
+      name: /Fresh Interactive: Match the 3:4 Citrus Punch/i,
+    });
+    await freshInteractiveBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: /Match the 3:4 Citrus Punch/i })).toBeVisible();
+    await checkNoOverflow();
+
+    // Focus named slider Lime Juice (oz) and adjust from initial 1 -> 9 via keyboard ArrowRight
+    const limeSlider = page.getByRole('slider', { name: /Lime Juice \(oz\)/i });
+    await limeSlider.focus();
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('ArrowRight');
+    }
+    await expect(page.getByTestId('ratio-mixer-readout')).toContainText('9 oz Lime : 12 oz Mango');
+
+    // Tab from slider to Lock In Setting and press Enter
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('transfer-outcome-tag')).toContainText(
+      'Independent Evidence Verified (+60 XP bonus)'
+    );
+    await expect(page.locator('header')).toContainText('200 XP');
+    await checkNoOverflow();
 
     expect(pageErrors).toEqual([]);
   });

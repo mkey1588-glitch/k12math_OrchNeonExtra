@@ -75,5 +75,9 @@ describe('AXIOMA K-12 Curriculum DAG', () => {
       expect(CONCEPT_MAP[c.id]).toBe(c);
     }
     expect(CONCEPT_MAP['g3-fractions-intro'].transferChallenges?.length).toBeGreaterThanOrEqual(2);
+    const ratioTransfers = CONCEPT_MAP['g6-ratios-rates'].transferChallenges ?? [];
+    expect(ratioTransfers.length).toBeGreaterThanOrEqual(2);
+    expect(ratioTransfers.some((ch) => ch.type === 'numeric-input')).toBe(true);
+    expect(ratioTransfers.some((ch) => ch.type === 'interactive-target')).toBe(true);
   });
 });
