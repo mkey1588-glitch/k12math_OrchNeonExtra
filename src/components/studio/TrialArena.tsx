@@ -21,7 +21,7 @@ import {
 import { CONCEPT_MAP, LEADS_TO_MAP } from '../../data/curriculumGraph';
 import { REALMS } from '../../data/realms';
 import { useGameStore } from '../../state/gameStore';
-import { evaluateQuestionOutcome } from '../../state/assessmentModel';
+import { getAttemptKey } from '../../state/assessmentModel';
 import { MathTex, RichMathText } from '../common/MathTex';
 import { EvidenceBadge } from '../common/EvidenceBadge';
 import { soundEngine } from '../../audio/soundEngine';
@@ -171,46 +171,84 @@ const InteractiveTargetPreview: React.FC<{
 export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept }) => {
   const {
     questionRecords,
+    activeAttemptsByQuestion,
+    activeTrialsByConcept,
     getConceptRecord,
-    recordQuestionOutcome,
+    recordHintExposure,
+    recordSubmissionAttempt,
+    advanceTrialStep,
+    startNewTrialAttempt,
     recordTrialCompletion,
   } = useGameStore();
 
   const challenges = concept.challenges;
   const conceptRecord = getConceptRecord(concept.id);
+  const activeTrial = activeTrialsByConcept[concept.id];
 
-  const [idx, setIdx] = useState(0);
-  const [selectedOpt, setSelectedOpt] = useState<number | null>(null);
+  const [idx, setIdx] = useState<number>(() => {
+    const saved = activeTrialsByConcept[concept.id];
+    if (saved && !saved.finished) {
+      return Math.min(challenges.length - 1, Math.max(0, saved.currentIndex));
+    }
+    return 0;
+  });
+  const [activeTransfer, setActiveTransfer] = useState<Challenge | null>(null);
+
+  const activeChallenge: Challenge = activeTransfer ?? challenges[idx];
+  const isTransferMode = activeTransfer !== null;
+  const activeAttemptKey = activeChallenge ? getAttemptKey(concept.id, activeChallenge.id) : '';
+  const persistedAttempt = activeAttemptKey ? activeAttemptsByQuestion[activeAttemptKey] : undefined;
+
+  const [selectedOpt, setSelectedOpt] = useState<number | null>(
+    () => persistedAttempt?.selectedOptionIndex ?? null
+  );
   const [numInput, setNumInput] = useState('');
-  const [sliderVal, setSliderVal] = useState<number>(0);
+  const [sliderVal, setSliderVal] = useState<number>(() =>
+    activeChallenge?.type === 'interactive-target' ? activeChallenge.initial : 0
+  );
   const [pickedSteps, setPickedSteps] = useState<string[]>([]);
-  const [hintLevel, setHintLevel] = useState<0 | 1 | 2>(0);
-  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [solvedCurrent, setSolvedCurrent] = useState(false);
-  const [mistakesOnCurrent, setMistakesOnCurrent] = useState(0);
+  const [hintLevel, setHintLevel] = useState<0 | 1 | 2>(
+    () => persistedAttempt?.hintLevelExposed ?? 0
+  );
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(
+    () => persistedAttempt?.lastFeedback ?? null
+  );
+  const [solvedCurrent, setSolvedCurrent] = useState<boolean>(
+    () => persistedAttempt?.solved ?? false
+  );
+  const [mistakesOnCurrent, setMistakesOnCurrent] = useState<number>(
+    () => persistedAttempt?.wrongSubmissions ?? 0
+  );
   const [streak, setStreak] = useState(0);
 
-  // Granular attempt telemetry
-  const [alreadySeenCurrent, setAlreadySeenCurrent] = useState(false);
-  const [firstSubmissionVal, setFirstSubmissionVal] = useState<string | null>(null);
-  const [firstSubmissionCorrect, setFirstSubmissionCorrect] = useState<boolean>(false);
-  const [currentOutcome, setCurrentOutcome] = useState<QuestionAttemptOutcome | null>(null);
-  const [trialOutcomes, setTrialOutcomes] = useState<QuestionAttemptOutcome[]>([]);
-  const [trialSummary, setTrialSummary] = useState<TrialAttemptSummary | null>(null);
-  const [finished, setFinished] = useState(false);
+  const [alreadySeenCurrent, setAlreadySeenCurrent] = useState<boolean>(() =>
+    persistedAttempt
+      ? persistedAttempt.alreadySeenBeforeAttempt
+      : activeChallenge
+        ? (questionRecords[activeChallenge.id]?.seenCount ?? 0) > 0
+        : false
+  );
+  const [currentOutcome, setCurrentOutcome] = useState<QuestionAttemptOutcome | null>(
+    () => persistedAttempt?.outcome ?? null
+  );
+  const [trialOutcomes, setTrialOutcomes] = useState<QuestionAttemptOutcome[]>(() =>
+    activeTrial ? Object.values(activeTrial.outcomes) : []
+  );
+  const [trialSummary, setTrialSummary] = useState<TrialAttemptSummary | null>(
+    () => (activeTrial?.finished ? activeTrial.summary ?? null : null)
+  );
+  const [finished, setFinished] = useState<boolean>(() => Boolean(activeTrial?.finished));
 
-  // Fresh unhinted transfer check state
-  const [activeTransfer, setActiveTransfer] = useState<Challenge | null>(null);
   const [transferResultBanner, setTransferResultBanner] = useState<{
     status: 'independent' | 'practice';
     xpAwarded: number;
   } | null>(null);
 
+  const finishingRef = useRef(false);
+  const hydratedContextRef = useRef('');
   const questionRecordsRef = useRef(questionRecords);
   questionRecordsRef.current = questionRecords;
 
-  const activeChallenge: Challenge = activeTransfer ?? challenges[idx];
-  const isTransferMode = activeTransfer !== null;
   const realmColor = REALMS[concept.realmId].color;
 
   // Next unseen transfer challenge (if any)
@@ -219,37 +257,114 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
     return pool.find((ch) => (questionRecords[ch.id]?.seenCount ?? 0) === 0) ?? null;
   }, [concept.transferChallenges, questionRecords]);
 
-  // Reset per-question UI state when active question changes
+  // Reset trial-level view state only when switching to a different concept
+  const prevConceptIdRef = useRef(concept.id);
   useEffect(() => {
-    if (!activeChallenge) return;
-    const priorSeen = (questionRecordsRef.current[activeChallenge.id]?.seenCount ?? 0) > 0;
-    setAlreadySeenCurrent(priorSeen);
-    setSelectedOpt(null);
-    setNumInput('');
-    setPickedSteps([]);
-    setHintLevel(0);
-    setFeedback(null);
-    setSolvedCurrent(false);
-    setMistakesOnCurrent(0);
-    setFirstSubmissionVal(null);
-    setFirstSubmissionCorrect(false);
-    setCurrentOutcome(null);
-    setTransferResultBanner(null);
-    if (activeChallenge.type === 'interactive-target') {
-      setSliderVal(activeChallenge.initial);
-    }
-  }, [concept.id, idx, activeTransfer?.id]);
-
-  // Reset entire trial when concept changes
-  useEffect(() => {
-    setIdx(0);
-    setStreak(0);
-    setTrialOutcomes([]);
-    setTrialSummary(null);
-    setFinished(false);
+    if (prevConceptIdRef.current === concept.id) return;
+    prevConceptIdRef.current = concept.id;
+    finishingRef.current = false;
     setActiveTransfer(null);
     setTransferResultBanner(null);
-  }, [concept.id]);
+
+    const saved = activeTrialsByConcept[concept.id];
+    if (saved) {
+      setIdx(saved.finished ? challenges.length - 1 : Math.min(challenges.length - 1, Math.max(0, saved.currentIndex)));
+      setTrialOutcomes(Object.values(saved.outcomes));
+      setTrialSummary(saved.finished ? saved.summary ?? null : null);
+      setFinished(Boolean(saved.finished));
+    } else {
+      setIdx(0);
+      setTrialOutcomes([]);
+      setTrialSummary(null);
+      setFinished(false);
+    }
+    setStreak(0);
+  }, [concept.id, challenges.length, activeTrialsByConcept]);
+
+  // Hydrate per-question state from persisted active attempts WITHOUT writing anything on mount/read
+  useEffect(() => {
+    if (!activeChallenge) return;
+    const contextKey = `${concept.id}::${activeChallenge.id}::${activeTrial?.attemptId ?? 'fresh'}`;
+    if (hydratedContextRef.current !== contextKey) {
+      hydratedContextRef.current = contextKey;
+      const attempt = persistedAttempt;
+      const priorSeen = attempt
+        ? attempt.alreadySeenBeforeAttempt
+        : (questionRecordsRef.current[activeChallenge.id]?.seenCount ?? 0) > 0;
+
+      setAlreadySeenCurrent(priorSeen);
+      setSelectedOpt(attempt?.selectedOptionIndex ?? null);
+      setNumInput('');
+      setPickedSteps([]);
+      setHintLevel(attempt?.hintLevelExposed ?? 0);
+      setFeedback(attempt?.lastFeedback ?? null);
+      setSolvedCurrent(attempt?.solved ?? false);
+      setMistakesOnCurrent(attempt?.wrongSubmissions ?? 0);
+      setCurrentOutcome(attempt?.outcome ?? null);
+      setTransferResultBanner(
+        isTransferMode && attempt?.solved && attempt.outcome
+          ? {
+              status: attempt.outcome.outcome,
+              xpAwarded: 0,
+            }
+          : null
+      );
+      if (activeChallenge.type === 'interactive-target') {
+        setSliderVal(activeChallenge.initial);
+      }
+      return;
+    }
+
+    // Same question active: monotonically sync any cross-tab updates (hint, wrong attempt, solve)
+    if (persistedAttempt) {
+      setHintLevel((h) => (persistedAttempt.hintLevelExposed > h ? persistedAttempt.hintLevelExposed : h));
+      setMistakesOnCurrent((m) =>
+        persistedAttempt.wrongSubmissions > m ? persistedAttempt.wrongSubmissions : m
+      );
+      if (persistedAttempt.alreadySeenBeforeAttempt) {
+        setAlreadySeenCurrent(true);
+      }
+      if (persistedAttempt.selectedOptionIndex !== undefined) {
+        setSelectedOpt((prev) => (prev === null ? persistedAttempt.selectedOptionIndex! : prev));
+      }
+      if (persistedAttempt.lastFeedback) {
+        setFeedback((prev) => prev ?? persistedAttempt.lastFeedback!);
+      }
+      if (persistedAttempt.solved) {
+        setSolvedCurrent(true);
+        if (persistedAttempt.outcome) {
+          setCurrentOutcome(persistedAttempt.outcome);
+        }
+        if (persistedAttempt.lastFeedback) {
+          setFeedback(persistedAttempt.lastFeedback);
+        }
+      }
+    }
+  }, [
+    concept.id,
+    activeChallenge?.id,
+    activeTrial?.attemptId,
+    persistedAttempt,
+    persistedAttempt?.updatedAt,
+    isTransferMode,
+  ]);
+
+  // Synchronize trial-level completion / outcomes across browser tabs
+  useEffect(() => {
+    if (!activeTrial) return;
+    const values = Object.values(activeTrial.outcomes);
+    if (values.length > 0) {
+      setTrialOutcomes(values);
+    }
+    if (activeTrial.finished && !finished) {
+      setFinished(true);
+      if (activeTrial.summary) {
+        setTrialSummary(activeTrial.summary);
+      }
+    } else if (!activeTrial.finished && activeTrial.currentIndex > idx) {
+      setIdx(Math.min(challenges.length - 1, activeTrial.currentIndex));
+    }
+  }, [activeTrial, activeTrial?.updatedAt, challenges.length, finished, idx]);
 
   const shuffledSteps = useMemo(() => {
     if (activeChallenge?.type !== 'step-builder') return [];
@@ -261,36 +376,59 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
     setActiveTransfer(transfer);
   };
 
-  const recordAttemptSubmission = (submittedDisplay: string, isCorrect: boolean) => {
-    const isFirst = firstSubmissionVal === null;
-    const nextFirstVal = isFirst ? submittedDisplay : firstSubmissionVal;
-    const nextFirstCorrect = isFirst ? isCorrect : firstSubmissionCorrect;
-    const nextWrongCount = isCorrect ? mistakesOnCurrent : mistakesOnCurrent + 1;
+  const handleRevealHint = () => {
+    if (solvedCurrent || isTransferMode) return;
+    soundEngine.playClick();
+    const nextLevel: 1 | 2 = hintLevel < 2 ? ((hintLevel + 1) as 1 | 2) : 2;
+    const { attempt } = recordHintExposure({
+      conceptId: concept.id,
+      challengeId: activeChallenge.id,
+      hintLevel: nextLevel,
+      currentIndex: idx,
+      isTransfer: false,
+      trialAttemptId: activeTrial?.finished ? undefined : activeTrial?.attemptId,
+      questionAttemptId: persistedAttempt?.solved ? undefined : persistedAttempt?.attemptId,
+    });
+    setHintLevel(attempt.hintLevelExposed);
+    setAlreadySeenCurrent(attempt.alreadySeenBeforeAttempt);
+  };
 
-    if (isFirst) {
-      setFirstSubmissionVal(submittedDisplay);
-      setFirstSubmissionCorrect(isCorrect);
+  const submitAnswer = (
+    submittedDisplay: string,
+    isCorrect: boolean,
+    feedbackMsg: string,
+    selectedOptionIndex?: number
+  ) => {
+    if (solvedCurrent) return;
+
+    const { attempt, outcome, xpAwarded, newlyIndependent } = recordSubmissionAttempt({
+      conceptId: concept.id,
+      challengeId: activeChallenge.id,
+      submittedValue: submittedDisplay,
+      isCorrect,
+      isTransfer: isTransferMode,
+      currentIndex: idx,
+      feedbackMsg,
+      selectedOptionIndex,
+      trialAttemptId: activeTrial?.finished ? undefined : activeTrial?.attemptId,
+      questionAttemptId: persistedAttempt?.solved ? undefined : persistedAttempt?.attemptId,
+    });
+
+    setHintLevel(attempt.hintLevelExposed);
+    setMistakesOnCurrent(attempt.wrongSubmissions);
+    setAlreadySeenCurrent(attempt.alreadySeenBeforeAttempt);
+    if (attempt.selectedOptionIndex !== undefined) {
+      setSelectedOpt(attempt.selectedOptionIndex);
+    }
+    if (attempt.lastFeedback) {
+      setFeedback(attempt.lastFeedback);
     }
 
-    if (isCorrect) {
-      const nextStreak = streak + 1;
+    if (attempt.solved && outcome) {
+      const nextStreak = attempt.wrongSubmissions === 0 ? streak + 1 : 0;
       setStreak(nextStreak);
       setSolvedCurrent(true);
-
-      const outcome = evaluateQuestionOutcome({
-        challengeId: activeChallenge.id,
-        alreadySeenBeforeAttempt: alreadySeenCurrent,
-        hintUsed: isTransferMode ? false : hintLevel > 0,
-        hintsUsedCount: isTransferMode ? 0 : hintLevel,
-        firstSubmissionCorrect: nextFirstCorrect,
-        firstSubmittedValue: nextFirstVal ?? submittedDisplay,
-        wrongSubmissions: nextWrongCount,
-        solved: true,
-        isTransfer: isTransferMode,
-      });
-
       setCurrentOutcome(outcome);
-      const { xpAwarded, newlyIndependent } = recordQuestionOutcome(concept.id, outcome);
 
       if (isTransferMode) {
         setTransferResultBanner({
@@ -301,7 +439,7 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
           soundEngine.playMasteryFanfare();
           triggerBurst('#34D399', 48);
         } else {
-          soundEngine.playCorrect(nextStreak);
+          soundEngine.playCorrect(Math.max(1, nextStreak));
           triggerBurst(realmColor, 26);
         }
       } else {
@@ -309,23 +447,22 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
           ...prev.filter((o) => o.challengeId !== outcome.challengeId),
           outcome,
         ]);
-        soundEngine.playCorrect(nextStreak);
+        soundEngine.playCorrect(Math.max(1, nextStreak));
         triggerBurst(realmColor, 26);
       }
     } else {
       setStreak(0);
-      setMistakesOnCurrent(nextWrongCount);
       soundEngine.playWrong();
     }
   };
 
   const handleChoice = (optIdx: number) => {
     if (solvedCurrent || activeChallenge.type !== 'scenario-choice') return;
-    setSelectedOpt(optIdx);
     const opt = activeChallenge.options[optIdx];
     const ok = optIdx === activeChallenge.correctIndex;
+    setSelectedOpt(optIdx);
     setFeedback({ ok, msg: opt.feedback });
-    recordAttemptSubmission(opt.label, ok);
+    submitAnswer(opt.label, ok, opt.feedback, optIdx);
   };
 
   const handleNumericSubmit = (e?: React.FormEvent) => {
@@ -336,26 +473,22 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
     const tol = activeChallenge.tolerance ?? 0.01;
     const ok =
       cleaned !== '' && Number.isFinite(parsed) && Math.abs(parsed - activeChallenge.answer) <= tol;
-    setFeedback({
-      ok,
-      msg: ok
-        ? activeChallenge.explanation
-        : 'Not quite! Check your steps or reveal a Hint below.',
-    });
-    recordAttemptSubmission(cleaned, ok);
+    const msg = ok
+      ? activeChallenge.explanation
+      : 'Not quite! Check your steps or reveal a Hint below.';
+    setFeedback({ ok, msg });
+    submitAnswer(cleaned, ok, msg);
   };
 
   const handleInteractiveSubmit = () => {
     if (solvedCurrent || activeChallenge.type !== 'interactive-target') return;
     const ok = Math.abs(sliderVal - activeChallenge.target) <= activeChallenge.tolerance;
     const dir = sliderVal < activeChallenge.target ? 'higher' : 'lower';
-    setFeedback({
-      ok,
-      msg: ok
-        ? activeChallenge.explanation
-        : `Close! Try aiming slightly ${dir} toward the target.`,
-    });
-    recordAttemptSubmission(String(sliderVal), ok);
+    const msg = ok
+      ? activeChallenge.explanation
+      : `Close! Try aiming slightly ${dir} toward the target.`;
+    setFeedback({ ok, msg });
+    submitAnswer(String(sliderVal), ok, msg);
   };
 
   const handlePickStep = (stepText: string) => {
@@ -365,13 +498,11 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
     setPickedSteps(nextPicked);
     if (nextPicked.length === activeChallenge.steps.length) {
       const ok = nextPicked.every((s, i) => s === activeChallenge.steps[i]);
-      setFeedback({
-        ok,
-        msg: ok
-          ? activeChallenge.explanation
-          : 'That order doesn’t quite flow logically—click "Clear Order" and try again!',
-      });
-      recordAttemptSubmission(nextPicked.join(' -> '), ok);
+      const msg = ok
+        ? activeChallenge.explanation
+        : 'That order doesn’t quite flow logically—click "Clear Order" and try again!';
+      setFeedback({ ok, msg });
+      submitAnswer(nextPicked.join(' -> '), ok, msg);
     }
   };
 
@@ -383,14 +514,33 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
     }
 
     if (idx + 1 < challenges.length) {
-      setIdx((i) => i + 1);
+      const nextIdx = idx + 1;
+      advanceTrialStep(concept.id, nextIdx);
+      setIdx(nextIdx);
     } else {
-      const finalOutcomes =
-        currentOutcome && !trialOutcomes.some((o) => o.challengeId === currentOutcome.challengeId)
-          ? [...trialOutcomes, currentOutcome]
-          : trialOutcomes;
+      if (finishingRef.current || finished) return;
+      finishingRef.current = true;
+
+      const byChallenge = new Map<string, QuestionAttemptOutcome>();
+      if (activeTrial && !activeTrial.finished) {
+        for (const o of Object.values(activeTrial.outcomes)) {
+          byChallenge.set(o.challengeId, o);
+        }
+      }
+      for (const o of trialOutcomes) {
+        byChallenge.set(o.challengeId, o);
+      }
+      if (currentOutcome) {
+        byChallenge.set(currentOutcome.challengeId, currentOutcome);
+      }
+
+      const finalOutcomes = challenges
+        .map((ch) => byChallenge.get(ch.id))
+        .filter((o): o is QuestionAttemptOutcome => Boolean(o));
+
       const summary = recordTrialCompletion(concept.id, finalOutcomes, {
         questionAlreadyRecorded: true,
+        trialAttemptId: activeTrial?.finished ? undefined : activeTrial?.attemptId,
       });
       setTrialSummary(summary);
       soundEngine.playMasteryFanfare();
@@ -399,8 +549,30 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
     }
   };
 
+  const handleReplayTrial = () => {
+    soundEngine.playClick();
+    finishingRef.current = false;
+    hydratedContextRef.current = '';
+    startNewTrialAttempt(concept.id);
+    setIdx(0);
+    setStreak(0);
+    setSelectedOpt(null);
+    setNumInput('');
+    setPickedSteps([]);
+    setHintLevel(0);
+    setFeedback(null);
+    setSolvedCurrent(false);
+    setMistakesOnCurrent(0);
+    setCurrentOutcome(null);
+    setTrialOutcomes([]);
+    setTrialSummary(null);
+    setFinished(false);
+    setActiveTransfer(null);
+    setTransferResultBanner(null);
+  };
+
   if (finished && !isTransferMode) {
-    const summary = trialSummary ?? conceptRecord.lastAttempt;
+    const summary = trialSummary ?? activeTrial?.summary ?? conceptRecord.lastAttempt;
     const practiceStars = summary?.practiceStarsEarned ?? conceptRecord.practiceStars;
     const qualified = summary?.qualifiedForIndependent ?? false;
     const leadsTo = LEADS_TO_MAP[concept.id] ?? [];
@@ -459,13 +631,13 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
               <div className="text-slate-400">Hints Used</div>
-              <div className="mt-1 font-mono text-base font-bold text-amber-300">
+              <div className="mt-1 font-mono text-base font-bold text-amber-300" data-testid="trial-hints-used">
                 {summary.hintedCount}
               </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
               <div className="text-slate-400">Wrong Attempts</div>
-              <div className="mt-1 font-mono text-base font-bold text-rose-300">
+              <div className="mt-1 font-mono text-base font-bold text-rose-300" data-testid="trial-wrong-attempts">
                 {summary.wrongSubmissions}
               </div>
             </div>
@@ -547,14 +719,7 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
         )}
 
         <button
-          onClick={() => {
-            soundEngine.playClick();
-            setIdx(0);
-            setStreak(0);
-            setTrialOutcomes([]);
-            setTrialSummary(null);
-            setFinished(false);
-          }}
+          onClick={handleReplayTrial}
           className="mt-6 inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-800"
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -612,8 +777,27 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
             <span className="rounded-md bg-sky-500/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-sky-300 uppercase">
               {isTransferMode ? 'unaided transfer' : activeChallenge.type.replace('-', ' ')}
             </span>
-            {alreadySeenCurrent && !isTransferMode && (
-              <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
+            {!isTransferMode && hintLevel > 0 && (
+              <span
+                data-testid="attempt-status-pill"
+                className="rounded-md border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-200"
+              >
+                Hint Used · Practice Mode
+              </span>
+            )}
+            {!isTransferMode && hintLevel === 0 && mistakesOnCurrent > 0 && (
+              <span
+                data-testid="attempt-status-pill"
+                className="rounded-md border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-200"
+              >
+                Prior Attempt Recorded · Practice Mode
+              </span>
+            )}
+            {!isTransferMode && hintLevel === 0 && mistakesOnCurrent === 0 && alreadySeenCurrent && (
+              <span
+                data-testid="attempt-status-pill"
+                className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-300"
+              >
                 Previously Seen (Practice Only)
               </span>
             )}
@@ -852,20 +1036,30 @@ export const TrialArena: React.FC<TrialArenaProps> = ({ concept, onSelectConcept
         {!solvedCurrent && !isTransferMode && (
           <div className="border-t border-slate-800/80 pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                onClick={() => {
-                  soundEngine.playClick();
-                  setHintLevel((h) => (h < 2 ? ((h + 1) as 1 | 2) : 2));
-                }}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300 hover:text-sky-200"
-              >
-                <HelpCircle className="h-3.5 w-3.5" />
-                {hintLevel === 0
-                  ? 'Need a Hint? (Visual Clue)'
-                  : hintLevel === 1
-                    ? 'Reveal Step-by-Step Hint'
-                    : 'All Hints Shown'}
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={handleRevealHint}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300 hover:text-sky-200"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  {hintLevel === 0
+                    ? 'Need a Hint? (Visual Clue)'
+                    : hintLevel === 1
+                      ? 'Reveal Step-by-Step Hint'
+                      : 'All Hints Shown'}
+                </button>
+                {(hintLevel > 0 || mistakesOnCurrent > 0 || alreadySeenCurrent) &&
+                  nextUnseenTransfer &&
+                  conceptRecord.evidenceStatus !== 'independent' && (
+                    <button
+                      onClick={() => startFreshTransfer(nextUnseenTransfer)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/20"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
+                      Switch to Fresh Unseen Item
+                    </button>
+                  )}
+              </div>
               {mistakesOnCurrent > 0 && (
                 <span className="text-[11px] text-slate-400">
                   Take your time—every mistake sharpens intuition!

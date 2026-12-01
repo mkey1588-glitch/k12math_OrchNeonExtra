@@ -1,4 +1,12 @@
-import { expect, test } from '@playwright/test';
+import { expect, Page, test } from '@playwright/test';
+
+async function openFractionsTrial(page: Page) {
+  await page.getByRole('button', { name: /Concrete Builders/i }).click();
+  await page.getByLabel('Search concepts').fill('Fractions as Fair Shares');
+  await page.getByRole('button', { name: /Fractions as Fair Shares/i }).first().click();
+  await page.getByRole('button', { name: /Enter Concept Studio/i }).click();
+  await page.getByRole('tab', { name: /Trial Arena/i }).click();
+}
 
 test.describe('AXIOMA P0 & P1 End-to-End Verification', () => {
   test('P0: hinted/corrected trial records Practice, replay gives 0 XP, fresh unhinted transfer verifies Independent Evidence across reload', async ({
@@ -291,5 +299,205 @@ test.describe('AXIOMA P0 & P1 End-to-End Verification', () => {
     await sweepSlider.focus();
     await page.keyboard.press('ArrowLeft');
     await expect(page.getByTestId('calculus-primary-readout')).toContainText('Sweep 345°');
+  });
+
+  test('Regression: hint -> Stories & Approaches -> Trial Arena -> answer records Practice, persists across reload, and fresh transfer unlocks Independent once', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+
+    await openFractionsTrial(page);
+
+    // 1. Click Need a Hint? (Visual Clue) and read equal-sharing prompt
+    await page.getByRole('button', { name: /Need a Hint\? \(Visual Clue\)/i }).click();
+    await expect(page.getByText(/share 1 brownie equally among 3 friends or 6 friends/i)).toBeVisible();
+
+    // 2. Switch to Stories & Approaches, then return to Trial Arena
+    await page.getByRole('tab', { name: /Stories & Approaches/i }).click();
+    await expect(page.getByRole('heading', { name: /Fair-Share Pizza Slices/i })).toBeVisible();
+    await page.getByRole('tab', { name: /Trial Arena/i }).click();
+
+    // Hint state must be restored immediately and 1/3 must classify as Practice (NOT First-try unaided)
+    await expect(page.getByTestId('attempt-status-pill')).toContainText('Hint Used');
+    await expect(page.getByText(/Hint 1:/i)).toBeVisible();
+
+    await page.getByRole('button', { name: /1\/3 of Brownie A/i }).click();
+    await expect(page.getByTestId('question-outcome-tag')).toContainText('Recorded as Practice');
+    await expect(page.getByTestId('question-outcome-tag')).not.toContainText('First-try unaided');
+
+    // 3. Complete fuel gauge (0.75) and Whole From Sixths (6)
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByRole('slider').fill('0.75');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByLabel('Numeric answer').fill('6');
+    await page.getByRole('button', { name: /Check Answer/i }).click();
+    await page.getByRole('button', { name: /Finish Trial/i }).click();
+
+    await expect(page.getByTestId('trial-summary-heading')).toContainText('Practice Complete');
+    await expect(page.getByText('Practice Stars: 2 / 3')).toBeVisible();
+    await expect(page.getByTestId('trial-hints-used')).toHaveText('1');
+    await expect(page.getByTestId('evidence-badge').first()).toHaveAttribute('data-status', 'practice');
+    await expect(page.getByTestId('trial-xp-earned')).toContainText('+140 XP');
+    await expect(page.locator('header')).toContainText('140 XP');
+
+    // Reload and verify Practice status & 140 XP persist (no Independent Evidence leaked)
+    await page.reload();
+    await expect(page.locator('header')).toContainText('140 XP');
+    await openFractionsTrial(page);
+    await expect(page.getByTestId('trial-summary-heading')).toContainText('Practice Complete');
+    await expect(page.getByTestId('evidence-badge').first()).toHaveAttribute('data-status', 'practice');
+
+    // Fresh unseen transfer earns Independent Evidence (+60 XP) once
+    await page.getByRole('button', { name: /Try Fresh Unaided Comparison/i }).click();
+    await page.getByRole('button', { name: /1\/4 of Flatbread A/i }).click();
+    await expect(page.getByTestId('transfer-outcome-tag')).toContainText(
+      'Independent Evidence Verified (+60 XP bonus)'
+    );
+    await expect(page.locator('header')).toContainText('200 XP');
+
+    await page.reload();
+    await expect(page.locator('header')).toContainText('200 XP');
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Cross-tab sync, reload after hint/wrong submission, and simultaneous submission idempotency', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const page1 = await context.newPage();
+    await page1.goto('/');
+    await page1.evaluate(() => localStorage.clear());
+    await page1.reload();
+
+    // A. Expose hint in Tab 1, reload Tab 1, verify Practice classification
+    await openFractionsTrial(page1);
+    await page1.getByRole('button', { name: /Need a Hint/i }).click();
+    await expect(page1.getByText(/Hint 1:/i)).toBeVisible();
+    await page1.reload();
+    await openFractionsTrial(page1);
+    await expect(page1.getByTestId('attempt-status-pill')).toContainText('Hint Used');
+
+    // B. Open second tab (Tab 2) on same learner profile & submit 1/3 -> must grade as Practice
+    const page2 = await context.newPage();
+    await page2.goto('/');
+    await openFractionsTrial(page2);
+    await expect(page2.getByTestId('attempt-status-pill')).toContainText('Hint Used');
+    await page2.getByRole('button', { name: /1\/3 of Brownie A/i }).click();
+    await expect(page2.getByTestId('question-outcome-tag')).toContainText('Recorded as Practice');
+
+    // Finish trial on Tab 2
+    await page2.getByRole('button', { name: /Next Challenge/i }).click();
+    await page2.getByRole('slider').fill('0.75');
+    await page2.getByRole('button', { name: /Lock In Setting/i }).click();
+    await page2.getByRole('button', { name: /Next Challenge/i }).click();
+    await page2.getByLabel('Numeric answer').fill('6');
+    await page2.getByRole('button', { name: /Check Answer/i }).click();
+    await page2.getByRole('button', { name: /Finish Trial/i }).click();
+    await expect(page2.getByTestId('trial-summary-heading')).toContainText('Practice Complete');
+    await expect(page2.locator('header')).toContainText('140 XP');
+
+    // Bring Tab 1 into focus and verify simultaneous transfer submission awards +60 XP ONCE
+    await page1.bringToFront();
+    await expect(page1.getByTestId('trial-summary-heading')).toContainText('Practice Complete');
+    await page1.getByRole('button', { name: /Try Fresh Unaided Comparison/i }).click();
+    await page2.getByRole('button', { name: /Try Fresh Unaided Comparison/i }).click();
+
+    await Promise.all([
+      page1.getByRole('button', { name: /1\/4 of Flatbread A/i }).click(),
+      page2.getByRole('button', { name: /1\/4 of Flatbread A/i }).click(),
+    ]);
+
+    await expect(page1.locator('header')).toContainText('200 XP');
+    await page1.reload();
+    await expect(page1.locator('header')).toContainText('200 XP');
+
+    // C. Wrong answer -> leave question -> return & correct -> Practice (never independent)
+    await page1.evaluate(() => localStorage.clear());
+    await page1.reload();
+    await openFractionsTrial(page1);
+    await page1.getByRole('button', { name: /1\/6 of Brownie B/i }).click();
+    await expect(page1.getByText(/More cuts mean SMALLER individual pieces/i)).toBeVisible();
+    await page1.getByRole('tab', { name: /Stories & Approaches/i }).click();
+    await page1.reload();
+    await openFractionsTrial(page1);
+    await expect(page1.getByTestId('attempt-status-pill')).toContainText('Prior Attempt Recorded');
+    await page1.getByRole('button', { name: /1\/3 of Brownie A/i }).click();
+    await expect(page1.getByTestId('question-outcome-tag')).toContainText('Recorded as Practice');
+
+    await context.close();
+  });
+
+  test('Unassisted control: reading lesson and keyboard Tab navigation keep fresh item eligible for Independent Evidence', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+
+    // Open Fractions as Fair Shares -> read Stories & Approaches first
+    await page.getByRole('button', { name: /Concrete Builders/i }).click();
+    await page.getByLabel('Search concepts').fill('Fractions as Fair Shares');
+    await page.getByRole('button', { name: /Fractions as Fair Shares/i }).first().click();
+    await page.getByRole('button', { name: /Enter Concept Studio/i }).click();
+    await expect(page.getByRole('heading', { name: /Fair-Share Pizza Slices/i })).toBeVisible();
+
+    // Enter Trial Arena, focus options & Need a Hint via keyboard Tab without clicking Hint or submitting
+    await page.getByRole('tab', { name: /Trial Arena/i }).click();
+    const firstOpt = page.getByRole('button', { name: /1\/3 of Brownie A/i });
+    await firstOpt.focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab'); // reaches Need a Hint button via Tab without activating
+
+    // Switch back to Stories & Approaches and return to Trial Arena
+    await page.getByRole('tab', { name: /Stories & Approaches/i }).click();
+    await page.getByRole('tab', { name: /Trial Arena/i }).click();
+    await expect(page.getByTestId('attempt-status-pill')).toHaveCount(0);
+
+    // Solve cleanly on first try unaided
+    await page.getByRole('button', { name: /1\/3 of Brownie A/i }).click();
+    await expect(page.getByTestId('question-outcome-tag')).toContainText('First-try unaided');
+
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByRole('slider').fill('0.75');
+    await page.getByRole('button', { name: /Lock In Setting/i }).click();
+
+    await page.getByRole('button', { name: /Next Challenge/i }).click();
+    await page.getByLabel('Numeric answer').fill('6');
+    await page.getByRole('button', { name: /Check Answer/i }).click();
+    await page.getByRole('button', { name: /Finish Trial/i }).click();
+
+    await expect(page.getByTestId('trial-summary-heading')).toContainText(
+      'Independent Mastery Verified'
+    );
+    await expect(page.getByText('Practice Stars: 3 / 3')).toBeVisible();
+    await expect(page.getByTestId('evidence-badge').first()).toHaveAttribute(
+      'data-status',
+      'independent'
+    );
+    await expect(page.locator('header')).toContainText('230 XP');
+
+    // Reload preserves 230 XP and Independent Evidence with zero duplicate awards
+    await page.reload();
+    await expect(page.locator('header')).toContainText('230 XP');
+    await openFractionsTrial(page);
+    await expect(page.getByTestId('evidence-badge').first()).toHaveAttribute(
+      'data-status',
+      'independent'
+    );
+
+    expect(pageErrors).toEqual([]);
   });
 });

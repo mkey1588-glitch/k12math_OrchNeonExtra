@@ -194,6 +194,7 @@ export type QuestionEvidenceStatus = 'practice' | 'independent';
 
 export interface QuestionAttemptOutcome {
   challengeId: string;
+  attemptId?: string;
   alreadySeenBeforeAttempt: boolean;
   hintUsed: boolean;
   hintsUsedCount: number;
@@ -213,6 +214,46 @@ export interface QuestionHistoryRecord {
   everHinted: boolean;
   status: QuestionEvidenceStatus;
   independentRecordedAt?: number;
+  hasSubmitted?: boolean;
+  everWrongSubmission?: boolean;
+  firstSubmittedValue?: string;
+  firstSubmittedAt?: number;
+  hintExposedAt?: number;
+  firstAttemptId?: string;
+  lastAttemptId?: string;
+}
+
+export interface ActiveQuestionAttempt {
+  attemptId: string;
+  trialAttemptId: string;
+  conceptId: string;
+  challengeId: string;
+  isTransfer: boolean;
+  startedAt: number;
+  updatedAt: number;
+  hintLevelExposed: 0 | 1 | 2;
+  hintExposedAt?: number;
+  firstSubmittedValue?: string;
+  firstSubmissionCorrect?: boolean;
+  firstSubmittedAt?: number;
+  wrongSubmissions: number;
+  solved: boolean;
+  solvedAt?: number;
+  outcome?: QuestionAttemptOutcome;
+  alreadySeenBeforeAttempt: boolean;
+  selectedOptionIndex?: number;
+  lastFeedback?: { ok: boolean; msg: string };
+}
+
+export interface ActiveTrialSession {
+  attemptId: string;
+  conceptId: string;
+  startedAt: number;
+  updatedAt: number;
+  currentIndex: number;
+  outcomes: Record<string, QuestionAttemptOutcome>;
+  finished: boolean;
+  summary?: TrialAttemptSummary;
 }
 
 export interface TrialXpBreakdown {

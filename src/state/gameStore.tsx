@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActiveQuestionAttempt,
+  ActiveTrialSession,
   CognitiveDepth,
   CognitiveStageId,
   ConceptProgressRecord,
@@ -12,10 +14,16 @@ import { soundEngine } from '../audio/soundEngine';
 import {
   DEFAULT_PERSISTED_STATE,
   PersistedState,
+  advanceActiveTrialIndex,
+  applyHintExposure,
+  applyQuestCompletion,
+  applyQuestionSubmission,
   applySingleQuestionOutcome,
   applyTrialCompletion,
   createEmptyConceptRecord,
   migratePersistedState,
+  reconcileCrossTabState,
+  startNewTrialAttempt as resetTrialAttemptState,
 } from './assessmentModel';
 
 export interface ExplorerRank {
@@ -55,16 +63,28 @@ export function getExplorerRank(xp: number): {
 
 const STORAGE_KEY = 'axioma_save_v1';
 
-function loadInitialState(): PersistedState {
-  if (typeof window === 'undefined') return DEFAULT_PERSISTED_STATE;
+function readDiskState(): PersistedState | null {
+  if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PERSISTED_STATE;
-    const parsed = JSON.parse(raw);
-    return migratePersistedState(parsed);
+    if (!raw) return null;
+    return migratePersistedState(JSON.parse(raw));
   } catch {
-    return DEFAULT_PERSISTED_STATE;
+    return null;
   }
+}
+
+function writeDiskState(next: PersistedState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadInitialState(): PersistedState {
+  return readDiskState() ?? DEFAULT_PERSISTED_STATE;
 }
 
 export const STAGE_ENTRY_CONCEPTS = new Set<string>([
@@ -75,6 +95,29 @@ export const STAGE_ENTRY_CONCEPTS = new Set<string>([
   'g10-trig-right-triangle',
   'g12-limits-continuity',
 ]);
+
+export interface HintExposureParams {
+  conceptId: string;
+  challengeId: string;
+  hintLevel: 1 | 2;
+  currentIndex: number;
+  isTransfer?: boolean;
+  trialAttemptId?: string;
+  questionAttemptId?: string;
+}
+
+export interface SubmissionAttemptParams {
+  conceptId: string;
+  challengeId: string;
+  submittedValue: string;
+  isCorrect: boolean;
+  isTransfer: boolean;
+  currentIndex: number;
+  feedbackMsg?: string;
+  selectedOptionIndex?: number;
+  trialAttemptId?: string;
+  questionAttemptId?: string;
+}
 
 interface GameStoreContextValue extends PersistedState {
   selectedStageFilter: CognitiveStageId | 'all';
@@ -87,6 +130,18 @@ interface GameStoreContextValue extends PersistedState {
   getConceptRecord: (id: string) => ConceptProgressRecord;
   getQuestionRecord: (id: string) => QuestionHistoryRecord | undefined;
   completeQuest: (questId: string, xpReward: number) => boolean;
+  recordHintExposure: (params: HintExposureParams) => {
+    attempt: ActiveQuestionAttempt;
+    trial: ActiveTrialSession;
+  };
+  recordSubmissionAttempt: (params: SubmissionAttemptParams) => {
+    attempt: ActiveQuestionAttempt;
+    outcome: QuestionAttemptOutcome | null;
+    xpAwarded: number;
+    newlyIndependent: boolean;
+  };
+  advanceTrialStep: (conceptId: string, nextIndex: number) => void;
+  startNewTrialAttempt: (conceptId: string) => void;
   recordQuestionOutcome: (
     conceptId: string,
     outcome: QuestionAttemptOutcome
@@ -94,7 +149,7 @@ interface GameStoreContextValue extends PersistedState {
   recordTrialCompletion: (
     conceptId: string,
     outcomes: QuestionAttemptOutcome[],
-    options?: { questionAlreadyRecorded?: boolean }
+    options?: { questionAlreadyRecorded?: boolean; trialAttemptId?: string }
   ) => TrialAttemptSummary;
   totalStars: number;
   masteredCount: number;
@@ -112,29 +167,107 @@ export const GameStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => {
     soundEngine.setMuted(state.muted);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [state]);
+  }, [state.muted]);
 
-  const setCognitiveDepth = useCallback((cognitiveDepth: CognitiveDepth) => {
-    setState((prev) => ({ ...prev, cognitiveDepth }));
+  // Synchronously reconcile against the latest localStorage snapshot before writing
+  const commitTransition = useCallback(
+    <R,>(updater: (latest: PersistedState) => { nextState: PersistedState; result: R }): R => {
+      const disk = readDiskState();
+      const latest = disk ? reconcileCrossTabState(disk, stateRef.current) : stateRef.current;
+      const { nextState, result } = updater(latest);
+      if (nextState !== latest || !disk) {
+        writeDiskState(nextState);
+      }
+      stateRef.current = nextState;
+      setState(nextState);
+      return result;
+    },
+    []
+  );
+
+  // Cross-tab synchronization on storage events, tab focus, and visibility return
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const syncFromDisk = () => {
+      const disk = readDiskState();
+      if (!disk) {
+        if (
+          stateRef.current.xp !== 0 ||
+          Object.keys(stateRef.current.activeAttemptsByQuestion).length > 0 ||
+          Object.keys(stateRef.current.questionRecords).length > 0
+        ) {
+          stateRef.current = DEFAULT_PERSISTED_STATE;
+          setState(DEFAULT_PERSISTED_STATE);
+        }
+        return;
+      }
+      const merged = reconcileCrossTabState(stateRef.current, disk);
+      stateRef.current = merged;
+      setState(merged);
+    };
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== null && e.key !== STORAGE_KEY) return;
+      if (e.newValue === null) {
+        stateRef.current = DEFAULT_PERSISTED_STATE;
+        setState(DEFAULT_PERSISTED_STATE);
+        return;
+      }
+      try {
+        const parsed = migratePersistedState(JSON.parse(e.newValue));
+        const merged = reconcileCrossTabState(stateRef.current, parsed);
+        stateRef.current = merged;
+        setState(merged);
+      } catch {
+        syncFromDisk();
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncFromDisk();
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', syncFromDisk);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', syncFromDisk);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
+
+  const setCognitiveDepth = useCallback(
+    (cognitiveDepth: CognitiveDepth) => {
+      commitTransition((latest) => ({
+        nextState: { ...latest, cognitiveDepth },
+        result: undefined,
+      }));
+    },
+    [commitTransition]
+  );
 
   const toggleExplorerMode = useCallback(() => {
     soundEngine.playClick();
-    setState((prev) => ({ ...prev, explorerMode: !prev.explorerMode }));
-  }, []);
+    commitTransition((latest) => ({
+      nextState: { ...latest, explorerMode: !latest.explorerMode },
+      result: undefined,
+    }));
+  }, [commitTransition]);
 
   const toggleMuted = useCallback(() => {
-    setState((prev) => {
-      const nextMuted = !prev.muted;
-      soundEngine.setMuted(nextMuted);
-      return { ...prev, muted: nextMuted };
+    commitTransition((latest) => {
+      const muted = !latest.muted;
+      soundEngine.setMuted(muted);
+      return {
+        nextState: { ...latest, muted },
+        result: undefined,
+      };
     });
-  }, []);
+  }, [commitTransition]);
 
   const getConceptRecord = useCallback(
     (id: string) => state.conceptRecords[id] ?? createEmptyConceptRecord(id),
@@ -170,50 +303,94 @@ export const GameStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [state.explorerMode, isPrereqReady]
   );
 
-  const completeQuest = useCallback((questId: string, xpReward: number) => {
-    if (stateRef.current.completedQuests[questId]) return false;
-    setState((prev) => {
-      if (prev.completedQuests[questId]) return prev;
-      return {
-        ...prev,
-        xp: prev.xp + xpReward,
-        completedQuests: { ...prev.completedQuests, [questId]: true },
-      };
-    });
-    return true;
-  }, []);
+  const completeQuest = useCallback(
+    (questId: string, xpReward: number) =>
+      commitTransition((latest) => {
+        const { nextState, newlyCompleted } = applyQuestCompletion(latest, questId, xpReward);
+        return { nextState, result: newlyCompleted };
+      }),
+    [commitTransition]
+  );
+
+  const recordHintExposure = useCallback(
+    (params: HintExposureParams) =>
+      commitTransition((latest) => {
+        const { nextState, attempt, trial } = applyHintExposure(latest, params, Date.now());
+        return { nextState, result: { attempt, trial } };
+      }),
+    [commitTransition]
+  );
+
+  const recordSubmissionAttempt = useCallback(
+    (params: SubmissionAttemptParams) =>
+      commitTransition((latest) => {
+        const { nextState, attempt, outcome, xpAwarded, newlyIndependent } =
+          applyQuestionSubmission(latest, params, Date.now());
+        return {
+          nextState,
+          result: { attempt, outcome, xpAwarded, newlyIndependent },
+        };
+      }),
+    [commitTransition]
+  );
+
+  const advanceTrialStep = useCallback(
+    (conceptId: string, nextIndex: number) => {
+      commitTransition((latest) => ({
+        nextState: advanceActiveTrialIndex(latest, conceptId, nextIndex, Date.now()),
+        result: undefined,
+      }));
+    },
+    [commitTransition]
+  );
+
+  const startNewTrialAttempt = useCallback(
+    (conceptId: string) => {
+      commitTransition((latest) => ({
+        nextState: resetTrialAttemptState(latest, conceptId, Date.now()),
+        result: undefined,
+      }));
+    },
+    [commitTransition]
+  );
 
   const recordQuestionOutcome = useCallback(
-    (conceptId: string, outcome: QuestionAttemptOutcome) => {
-      const preview = applySingleQuestionOutcome(stateRef.current, conceptId, outcome);
-      setState((prev) => applySingleQuestionOutcome(prev, conceptId, outcome).nextState);
-      return { xpAwarded: preview.xpAwarded, newlyIndependent: preview.newlyIndependent };
-    },
-    []
+    (conceptId: string, outcome: QuestionAttemptOutcome) =>
+      commitTransition((latest) => {
+        const { nextState, xpAwarded, newlyIndependent } = applySingleQuestionOutcome(
+          latest,
+          conceptId,
+          outcome,
+          Date.now()
+        );
+        return { nextState, result: { xpAwarded, newlyIndependent } };
+      }),
+    [commitTransition]
   );
 
   const recordTrialCompletion = useCallback(
     (
       conceptId: string,
       outcomes: QuestionAttemptOutcome[],
-      options?: { questionAlreadyRecorded?: boolean }
-    ) => {
-      const now = Date.now();
-      const preview = applyTrialCompletion(
-        stateRef.current,
-        conceptId,
-        outcomes,
-        now,
-        options
-      );
-      setState((prev) => applyTrialCompletion(prev, conceptId, outcomes, now, options).nextState);
-      return preview.summary;
-    },
-    []
+      options?: { questionAlreadyRecorded?: boolean; trialAttemptId?: string }
+    ) =>
+      commitTransition((latest) => {
+        const { nextState, summary } = applyTrialCompletion(
+          latest,
+          conceptId,
+          outcomes,
+          Date.now(),
+          options
+        );
+        return { nextState, result: summary };
+      }),
+    [commitTransition]
   );
 
   const resetProgress = useCallback(() => {
     soundEngine.playClick();
+    writeDiskState(DEFAULT_PERSISTED_STATE);
+    stateRef.current = DEFAULT_PERSISTED_STATE;
     setState(DEFAULT_PERSISTED_STATE);
   }, []);
 
@@ -245,6 +422,10 @@ export const GameStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     getConceptRecord,
     getQuestionRecord,
     completeQuest,
+    recordHintExposure,
+    recordSubmissionAttempt,
+    advanceTrialStep,
+    startNewTrialAttempt,
     recordQuestionOutcome,
     recordTrialCompletion,
     totalStars,
